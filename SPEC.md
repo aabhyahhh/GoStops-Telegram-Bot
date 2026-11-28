@@ -310,7 +310,9 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
 
 - **Case sets** [gate D9, D29]: about 160 dev and 33 held-out (planned as 40), by category A-M. Held-out is frozen at
   T3.2 and run once (R4). Groq Developer tier verified on 28 Nov: 250,000 tokens/min, 500,000 requests/day.
-  Keep one call under about 900 tokens anyway.
+  The planned limit of about 900 tokens per call is not met: one call measured about 1,800 prompt and 300
+  completion tokens (28 Nov), mostly the request types, facts and tools the safety checks need. Accepted on the
+  Developer tier [filled].
 - **Who writes them** [gate D18]: the owner writes all 40 held-out messages with a one-line expected outcome
   each, without reading the dev set. Held-out results are never used to change the agent.
 - **Seen early** [gate D23]: on 28 Nov, at the owner's request, the builder read all 40 held-out messages to

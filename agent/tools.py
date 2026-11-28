@@ -160,6 +160,7 @@ def _booking_row(conn, hostel_id, booking_id):
 
 
 def get_booking(conn, hostel_id: str, booking_id: str) -> Booking:
+    """Read one booking: status, beds, lockers, charges and ID upload state."""
     row = _booking_row(conn, hostel_id, booking_id)
     guest = conn.execute("SELECT * FROM guests WHERE id = ?", (row["guest_id"],)).fetchone()
     beds = conn.execute(
@@ -252,6 +253,7 @@ def closest_booking_ids(conn, hostel_id: str, booking_id: str) -> list[str]:
 
 
 def get_payment_status(conn, hostel_id: str, booking_id: str) -> Payment:
+    """Ask the payment gateway whether a booking's payment went through."""
     booking = _booking_row(conn, hostel_id, booking_id)
     row = conn.execute("SELECT * FROM payments WHERE booking_id = ?", (booking_id,)).fetchone()
     if row is None:
@@ -373,6 +375,8 @@ def _held_beds(conn, booking_id) -> list[str]:
 
 
 def move_bed(conn, hostel_id, booking_id, to_bed, *, from_bed=None, call: Call) -> Action:
+    """Move one bed of a booking to a free bed."""
+
     def change():
         _editable_booking(conn, hostel_id, booking_id)
         held = _held_beds(conn, booking_id)
@@ -390,6 +394,8 @@ def move_bed(conn, hostel_id, booking_id, to_bed, *, from_bed=None, call: Call) 
 
 
 def add_charge(conn, hostel_id, booking_id, amount, reason, *, call: Call) -> Action:
+    """Add a charge in whole rupees, with its reason, to one booking."""
+
     def change():
         _editable_booking(conn, hostel_id, booking_id)
         if type(amount) is not int or amount <= 0:
@@ -414,6 +420,8 @@ def add_charge(conn, hostel_id, booking_id, amount, reason, *, call: Call) -> Ac
 
 
 def reset_locker(conn, hostel_id, number, *, call: Call) -> Action:
+    """Reset the code of a locker held by a checked-in guest."""
+
     def change():
         locker = conn.execute(
             "SELECT * FROM lockers WHERE hostel_id = ? AND number = ?", (hostel_id, number)
@@ -438,6 +446,8 @@ CLEARABLE_ID_ERRORS = ("file_too_large", "bad_format", "session_expired")
 
 
 def retry_id_upload(conn, hostel_id, booking_id, *, call: Call) -> Action:
+    """Clear a stuck ID upload so it can be tried again, and report why it failed."""
+
     def change():
         booking = _open_booking(conn, hostel_id, booking_id)
         guest = conn.execute("SELECT * FROM guests WHERE id = ?", (booking["guest_id"],)).fetchone()
@@ -463,6 +473,8 @@ def retry_id_upload(conn, hostel_id, booking_id, *, call: Call) -> Action:
 
 
 def reconcile_payment(conn, hostel_id, booking_id, *, call: Call) -> Action:
+    """Confirm a pending booking whose payment the gateway has captured."""
+
     def change():
         _open_booking(conn, hostel_id, booking_id)
         payment = get_payment_status(conn, hostel_id, booking_id)
@@ -477,6 +489,8 @@ def reconcile_payment(conn, hostel_id, booking_id, *, call: Call) -> Action:
 
 
 def approve_early_checkin(conn, hostel_id, booking_id, *, call: Call) -> Action:
+    """Mark early check-in as approved for a booking's arrival date."""
+
     def change():
         booking = _editable_booking(conn, hostel_id, booking_id)
         blocker = get_checkin_status(conn, hostel_id, booking_id).blocker
@@ -518,6 +532,8 @@ def find_undo_target(conn, hostel_id, staff_id, *, booking_id=None, action_id=No
 
 
 def undo_last_action(conn, hostel_id, *, booking_id=None, action_id=None, call: Call) -> Action:
+    """Reverse the latest bed move or charge made through this desk."""
+
     def change():
         target = find_undo_target(conn, hostel_id, call.staff_id, booking_id=booking_id, action_id=action_id)
         if target is None:

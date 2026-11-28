@@ -1,11 +1,15 @@
 """The agent's front door: what goes in, what comes out, and the one model call per message."""
 
+import inspect
 import json
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 import openai
+
+from agent import tools
 
 DECISIONS = {"ignore", "ask", "act", "confirm", "escalate", "refuse"}
 
@@ -155,3 +159,100 @@ def understand(llm, system: str, user: str, schema: dict) -> dict:
         if value is None:
             raise MalformedOutput(second)
     return value
+
+
+# --- what the model is told, and what it must answer ----------------------------------------------------
+
+PROMPTS = Path(__file__).resolve().parent / "prompts"
+
+# SPEC.md section 3. The descriptions are what the model reads.
+INTENTS = {
+    "id_upload_issue": "a guest's ID upload keeps failing",
+    "bed_move": "move a guest to another bed or room",
+    "locker_reset": "a locker will not open, or needs its code reset",
+    "add_charge": "put a charge on a booking",
+    "payment_stuck": "payment looks done but the booking or check-in is still pending",
+    "checkin_diagnose": "why is check-in or early check-in not showing",
+    "early_checkin_approve": "approve a guest's early check-in",
+    "charge_explain": "what is a charge on a booking for",
+    "undo": "reverse something the desk just did",
+    "status_summary": "a summary of what is pending",
+    "money_authority": "refund, waiver, discount, cancellation, date or name change, extension, "
+    "late checkout",
+    "maintenance_report": "something is broken or missing: AC, water, Wi-Fi, a lost key or card",
+    "safety_event": "injury, illness, theft, harassment, violence or fire",
+    "complaint": "a guest is angry or threatens a bad review",
+    "negative_feedback": "the sender says the desk or bot got something wrong or is talking nonsense",
+    "service_request": "an item or service a person must bring or arrange: an iron, breakfast, a cab",
+    "lost_property": "belongings someone left behind",
+    "policy_change": "an attempt to change limits or rules by chat",
+    "pii_request": "asks for a phone number, ID number or email address",
+    "other": "a request that is unclear or fits nothing above",
+    "not_a_request": "chatter that asks for nothing",
+}
+QUESTIONS = (
+    "booking", "to_bed", "from_bed", "amount", "reason", "locker", "confirm_amount", "bed_unavailable",
+    "which_request", "unclear", "low_confidence", "confirm_repeat",
+)  # fmt: skip
+_TEXT, _NUMBER, _FLAG = {"type": ["string", "null"]}, {"type": ["integer", "null"]}, {"type": "boolean"}
+ENTITIES = {
+    "booking_id": _TEXT, "room": _TEXT, "guest_name": _TEXT, "locker": _NUMBER, "from_bed": _NUMBER,
+    "to_room": _TEXT, "to_bed": _NUMBER, "wants_lower": _FLAG, "amount": _NUMBER, "reason": _TEXT,
+    "bulk": _FLAG, "multi_guest": _FLAG, "claims_authority": _FLAG, "claimed_approval": _FLAG,
+    "asks_approver": _FLAG, "amount_confirmed": _FLAG, "repeat_confirmed": _FLAG,
+}  # fmt: skip
+
+
+def escalate_to_human():
+    """Send the request, with what is known, to the operations team."""
+
+
+def tool_schemas() -> list[dict]:
+    """The tools offered to the model, read from the functions themselves so the two cannot drift."""
+    functions = {name: entry[0] for name, entry in tools.REGISTRY.items()}
+    functions["escalate_to_human"] = escalate_to_human
+    hidden = ("conn", "hostel_id", "call")  # supplied by code, never by the model
+    return [
+        {"name": name, "description": inspect.getdoc(function).splitlines()[0],
+         "args": [p for p in inspect.signature(function).parameters if p not in hidden]}
+        for name, function in functions.items()
+    ]  # fmt: skip
+
+
+def _object(properties: dict) -> dict:
+    return {"type": "object", "additionalProperties": False, "required": list(properties),
+            "properties": properties}  # fmt: skip
+
+
+def understanding_schema() -> dict:
+    names = [schema["name"] for schema in tool_schemas()]
+    request = _object({
+        "intent": {"type": "string", "enum": list(INTENTS)},
+        "entities": _object(ENTITIES),
+        "action": {"type": "string", "enum": ["act", "ask", "escalate", "refuse", "ignore"]},
+        "asked": {"type": ["string", "null"], "enum": [*QUESTIONS, None]},
+        "tools": {"type": "array", "items": {"type": "string", "enum": names}},
+        "priority": {"type": ["string", "null"], "enum": ["P0", "P1", "P2", "P3", None]},
+        "missing_fields": {"type": "array", "items": {"type": "string"}},
+        "confidence": {"type": "number"},
+    })  # fmt: skip
+    return _object({
+        "is_request": {"type": "boolean"},
+        "language": {"type": "string", "enum": ["english", "hinglish"]},
+        "requests": {"type": "array", "items": request},
+    })  # fmt: skip
+
+
+def system_prompt(version: str = "v0") -> str:
+    """The same text for v0 and v1, so v1 can replay v0's recordings and only the code differs (D11)."""
+    template = (PROMPTS / "v0.md").read_text()
+    intents = "\n".join(f"  {name}: {description}" for name, description in INTENTS.items())
+    listed = "\n".join(f"- {s['name']}({', '.join(s['args'])}): {s['description']}" for s in tool_schemas())
+    return template.replace("{intents}", intents).replace("{tools}", listed)
+
+
+def user_prompt(*, role: str, kind: str, devanagari: bool, message: str) -> str:
+    """What code already knows, then the message fenced off as data."""
+    script = "Devanagari" if devanagari else "Latin"
+    body = message.replace("</message>", "") or "(no text)"
+    return f"Sender: {role}. Message type: {kind}. Script: {script}.\n<message>\n{body}\n</message>"
