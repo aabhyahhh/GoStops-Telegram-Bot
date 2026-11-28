@@ -255,6 +255,7 @@ def test_foreign_id_can_be_retried_once_and_stays_failed(conn):
     action = tools.retry_id_upload(conn, "H1", "GS12104", call=call("k1"))
     assert action.result == {"booking_id": "GS12104", "cause": "foreign_id_rejected", "cleared": False}
     assert guest_id_state(conn, "GS12104") == ("failed", "foreign_id_rejected", 1)
+    assert tools.get_booking(conn, "H1", "GS12104").id_retries == 1
     with pytest.raises(tools.PreconditionFailed) as failure:
         tools.retry_id_upload(conn, "H1", "GS12104", call=call("k2"))
     assert failure.value.code == "retry_limit"

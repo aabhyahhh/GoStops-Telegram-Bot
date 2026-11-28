@@ -107,6 +107,7 @@ class Booking:
     hold: str | None
     id_status: str
     id_error: str | None
+    id_retries: int
     phone_masked: str
     email_masked: str
     id_masked: str
@@ -179,6 +180,7 @@ def get_booking(conn, hostel_id: str, booking_id: str) -> Booking:
         hold=guest["hold"],
         id_status=guest["id_status"],
         id_error=guest["id_error"],
+        id_retries=guest["id_retries"],
         phone_masked=_mask(guest["phone"]),
         email_masked=_mask_email(guest["email"]),
         id_masked=_mask(guest["id_number"]),

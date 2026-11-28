@@ -7,10 +7,10 @@ world out without touching the rooms those fixtures depend on.
 import argparse
 import json
 import random
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from agent import db
+from agent import db, policy
 
 HERE = Path(__file__).resolve().parent
 STAFF_FILE = HERE / "staff.json"
@@ -334,7 +334,7 @@ def main():
     args = parser.parse_args()
     Path(args.db).unlink(missing_ok=True)
     conn = db.connect(args.db)
-    build(conn, today=date.today(), local_staff=LOCAL_STAFF_FILE)
+    build(conn, today=policy.hostel_day(datetime.now(policy.IST)), local_staff=LOCAL_STAFF_FILE)
     print(f"built {args.db}: {TOTAL_BOOKINGS} bookings in {len(HOSTELS)} hostels")
 
 

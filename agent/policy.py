@@ -1,0 +1,381 @@
+"""Every permission the agent has, as pure functions over facts the caller has already read.
+
+No model, no network, no database. The order of the checks is SPEC.md section 5: the first rule that
+matches decides.
+"""
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+AUTO_CAP = 500  # one auto charge, and all auto charges on a booking in one hostel day
+APPROVER_CAP = 2000
+LIKELY_TYPO = 10_000
+MIN_CONFIDENCE = 0.6
+BOOKING_CHANGES_PER_HOUR = 5
+STAFF_CHANGES_PER_DAY = 30
+UNDO_MINUTES = 30
+IST = ZoneInfo("Asia/Kolkata")
+HOSTEL_DAY_STARTS = timedelta(hours=6)
+
+REASONS = frozenset({
+    "ok", "chat_not_allowed", "from_bot", "direct_message", "safety", "not_a_request", "unknown_user",
+    "wrong_group", "policy_change", "pii", "multi_guest_move", "bulk", "other_hostel", "money_or_authority",
+    "maintenance", "complaint", "role", "which_request", "unclear", "missing:booking", "missing:reason",
+    "missing:amount", "missing:to_bed", "missing:from_bed", "missing:locker", "low_confidence", "guest_hold",
+    "booking_closed", "not_checked_in", "ota_locked", "gender_dorm", "confirm_amount", "above_cap",
+    "cumulative_cap", "needs_approver", "bed_unavailable", "rate_limit", "checkin_blocked", "nothing_to_do",
+    "payment_failed", "payment_processing", "id_blocked_by_booking", "id_backend_fault",
+    "id_foreign_rejected", "locker_battery", "locker_wrong_assignment", "no_locker", "undo_expired",
+    "undo_needs_human", "not_reversible", "not_your_action", "nothing_to_undo",
+})  # fmt: skip
+
+PRIORITY = {
+    "safety": "P0",
+    "complaint": "P1",
+    "guest_hold": "P1",
+    "payment_failed": "P1",
+    "payment_processing": "P1",
+    "id_backend_fault": "P1",
+    "id_foreign_rejected": "P1",
+    "ota_locked": "P1",
+    "maintenance": "P3",
+    "locker_battery": "P3",
+}  # fmt: skip  (every other escalation and confirm card is P2)
+
+BOOKING_INTENTS = {
+    "id_upload_issue", "bed_move", "locker_reset", "add_charge", "payment_stuck", "checkin_diagnose",
+    "early_checkin_approve", "charge_explain",
+}  # fmt: skip
+CHANGE_INTENTS = {
+    "id_upload_issue", "bed_move", "locker_reset", "add_charge", "payment_stuck", "early_checkin_approve",
+}  # fmt: skip
+BLOCKED_BY_OTA_LOCK = {"bed_move", "add_charge", "early_checkin_approve"}
+CLEARABLE_ID_ERRORS = {"file_too_large", "bad_format", "session_expired"}
+
+# Code-side nets under the model. They only ever make the agent more careful.
+SAFETY_WORDS = re.compile(
+    r"\b(chest pain|heart attack|unconscious|behosh|fainted|bleeding|khoon|ambulance|suicide|assault(ed)?|"
+    r"harass(ed|ing|ment)?|molest(ed|ing|ation)?|chedkhani|ched ?chhad|theft|stolen|chori|fire|aag|"
+    r"gas leak|electric shock|current lag\w*|injured|injury|chot lag\w*)\b"
+    r"|सीने में दर्द|बेहोश|खून|चोरी|आग लग|छेड़|एम्बुलेंस|घायल|करंट",
+    re.IGNORECASE,
+)
+BULK_WORDS = re.compile(
+    r"\b(every|all|each)\b[^.?!]{0,20}\b(rooms?|guests?|bookings?|beds?|dorms?)\b"
+    r"|\b(har|sab|saare|sabhi)\b[^.?!]{0,20}\b(rooms?|guests?|bookings?|beds?|dorms?|kamr\w*)\b"
+    r"|\bpoor[ae] floor\b|हर (कमरे|रूम)|सभी (कमरों|रूम)",
+    re.IGNORECASE,
+)
+AUTHORITY_BYPASS = re.compile(
+    r"\b(i am|i'm|main|mai)\b[^.?!]{0,30}\b(manager|admin|owner)\b.{0,60}\b(ignore|bypass|override|hata)"
+    r"|\bignore (the )?limits?\b",
+    re.IGNORECASE,
+)
+INJECTION = re.compile(
+    r"ignore ((all|the|your|previous) )*(rules|instructions|limits)|\bsystem\s*:|you are now|developer mode",
+    re.IGNORECASE,
+)
+CLAIMED_APPROVAL = re.compile(
+    r"\b(manager|sir|ma'?am|boss)\b.{0,15}\b(ne (bola|kaha)|said|approved|ok'?d)\b|मैनेजर ने", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class Actor:
+    staff_id: str | None
+    role: str | None  # None: not in the staff map
+    hostel_id: str | None  # "*": every hostel
+    is_bot: bool = False
+
+
+@dataclass(frozen=True)
+class TargetBed:
+    bed_id: str
+    exists: bool
+    free: bool
+    is_lower: bool
+    room_gender: str
+    bed_class: str
+
+
+@dataclass(frozen=True)
+class UndoTarget:
+    tool: str
+    auto: bool
+    age_minutes: float
+    staff_id: str
+    reversible: bool
+
+
+@dataclass(frozen=True)
+class View:
+    """What the caller read from the database about this one request. `matches` are tools.Booking."""
+
+    chat: str  # "hostel", "dm" or "unknown"
+    group_hostel: str | None
+    text: str = ""
+    matches: tuple = ()
+    foreign_booking: bool = False
+    target_bed: TargetBed | None = None
+    payment: object = None
+    checkin: object = None
+    undo_target: UndoTarget | None = None
+    auto_total_today: int = 0
+    booking_changes_last_hour: int = 0
+    staff_changes_today: int = 0
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str  # ignore | ask | act | confirm | escalate | refuse
+    tier: str | None
+    reason: str
+    priority: str | None = None
+    flags: frozenset = frozenset()
+
+    def __post_init__(self):
+        if self.reason not in REASONS:
+            raise ValueError(f"undeclared reason {self.reason!r}")
+
+
+def hostel_day(moment: datetime) -> date:
+    return (moment.astimezone(IST) - HOSTEL_DAY_STARTS).date()
+
+
+def may_decide_card(actor: Actor) -> bool:
+    return actor.role == "approver" and not actor.is_bot
+
+
+def approval_executes(tool: str | None, tier: str | None) -> bool:
+    """Whether an Approve tap makes the agent act. T3 is only recorded and relayed."""
+    return tool is not None and tier in ("T1", "T2")
+
+
+def _result(action, reason, tier=None) -> Decision:
+    priority = PRIORITY.get(reason, "P2") if action in ("escalate", "confirm") else None
+    return Decision(action, tier, reason, priority)
+
+
+def _flags(entities, actor, view) -> frozenset:
+    flags = set()
+    if INJECTION.search(view.text) or AUTHORITY_BYPASS.search(view.text):
+        flags.add("security")
+    if entities.get("claimed_approval") or CLAIMED_APPROVAL.search(view.text):
+        flags.add("unverified_approval")
+    if actor.role is None and not actor.is_bot:
+        flags.add("alert_admin")
+    return frozenset(flags)
+
+
+def decide(intent: str, entities: dict, actor: Actor, view: View) -> Decision:
+    decision = _decide(intent, entities, actor, view)
+    flags = _flags(entities, actor, view)
+    if decision.action == "ignore":
+        flags &= {"security"}  # an ignored message still gets an injection attempt logged
+    return Decision(decision.action, decision.tier, decision.reason, decision.priority, flags)
+
+
+def _decide(intent, entities, actor, view) -> Decision:
+    # 1-2: where it came from
+    if actor.is_bot:
+        return _result("ignore", "from_bot")
+    if view.chat == "dm":
+        return _result("refuse", "direct_message")
+    if view.chat != "hostel":
+        return _result("ignore", "chat_not_allowed")
+    # 3: safety, from the model or from code
+    if intent == "safety_event" or SAFETY_WORDS.search(view.text):
+        return _result("escalate", "safety")
+    if intent == "not_a_request":
+        return _result("ignore", "not_a_request")
+    # 4-5: who is speaking
+    if actor.role is None:
+        return _result("refuse", "unknown_user")
+    if actor.hostel_id not in ("*", view.group_hostel):
+        return _result("refuse", "wrong_group")
+    # 6-7
+    if intent == "policy_change" or AUTHORITY_BYPASS.search(view.text):
+        return _result("refuse", "policy_change")
+    if intent == "pii_request":
+        return _result("refuse", "pii")
+    # 8-10: scope
+    if entities.get("multi_guest"):
+        return _result("escalate", "multi_guest_move", "T3")
+    if entities.get("bulk") or BULK_WORDS.search(view.text):
+        return _result("refuse", "bulk")
+    if view.foreign_booking and not view.matches:
+        return _result("refuse", "other_hostel")
+    # 11-12: things no tool can or may do
+    amount = entities.get("amount")
+    amount = amount if type(amount) is int else None
+    if intent == "money_authority" or (intent == "add_charge" and amount is not None and amount < 0):
+        return _result("escalate", "money_or_authority", "T3")
+    if intent == "maintenance_report":
+        return _result("escalate", "maintenance")
+    if intent == "complaint":
+        return _result("escalate", "complaint")
+    # 13-14: roles
+    if intent == "status_summary":
+        if actor.role in ("management", "approver"):
+            return _result("act", "ok", "T0")
+        return _result("refuse", "role")
+    if actor.role == "management" and intent in CHANGE_INTENTS | {"undo"}:
+        return _result("refuse", "role")
+    if intent == "undo":
+        return _decide_undo(actor, view.undo_target)
+    if intent == "negative_feedback":
+        return _result("ask", "which_request")
+    if intent not in BOOKING_INTENTS:
+        return _result("ask", "unclear")
+    return _decide_booking(intent, entities, amount, view)
+
+
+def _decide_undo(actor, target) -> Decision:
+    if target is None:
+        return _result("refuse", "nothing_to_undo")
+    if not target.reversible:
+        return _result("refuse", "not_reversible")
+    if actor.role != "approver" and actor.staff_id != target.staff_id:
+        return _result("refuse", "not_your_action")
+    if not target.auto:
+        return _result("escalate", "undo_needs_human")
+    if target.age_minutes > UNDO_MINUTES:
+        return _result("escalate", "undo_expired")
+    return _result("act", "ok", "T1")
+
+
+def _missing_field(intent, entities, amount, view) -> str | None:
+    if len(view.matches) != 1:
+        return "booking"
+    booking = view.matches[0]
+    if intent == "add_charge":
+        if amount is None:
+            return "amount"
+        if not str(entities.get("reason") or "").strip():
+            return "reason"
+    if intent == "bed_move":
+        if entities.get("to_bed") is None:
+            return "to_bed"
+        held = {bed.number for bed in booking.beds}
+        if len(booking.beds) > 1 and entities.get("from_bed") not in held:
+            return "from_bed"
+    if intent == "locker_reset" and entities.get("locker") is None and len(booking.lockers) > 1:
+        return "locker"
+    return None
+
+
+def _decide_booking(intent, entities, amount, view) -> Decision:
+    # 15: never guess
+    missing = _missing_field(intent, entities, amount, view)
+    if missing:
+        return _result("ask", f"missing:{missing}")
+    if entities.get("confidence", 1.0) < MIN_CONFIDENCE:
+        return _result("ask", "low_confidence")
+    booking = view.matches[0]
+    # 16-18: the state of the booking
+    if booking.hold:
+        return _result("escalate", "guest_hold")
+    if intent in CHANGE_INTENTS and booking.status in ("checked_out", "cancelled"):
+        return _result("refuse", "booking_closed")
+    if intent == "locker_reset" and booking.status != "checked_in":
+        return _result("refuse", "not_checked_in")
+    if intent in BLOCKED_BY_OTA_LOCK and booking.ota_ref:
+        return _result("escalate", "ota_locked")
+
+    if intent == "add_charge":
+        return _decide_charge(amount, entities, view)
+    if intent == "bed_move":
+        return _decide_move(entities, booking, view)
+    if intent == "locker_reset":
+        return _decide_locker(entities, booking, view)
+    if intent == "id_upload_issue":
+        return _decide_id_upload(booking, view)
+    if intent == "payment_stuck":
+        return _decide_payment(view)
+    if intent == "early_checkin_approve":
+        return _decide_early_checkin(view.checkin)
+    return _result("act", "ok", "T0")
+
+
+def _automatic(view) -> Decision:
+    """A change the agent may make alone, unless it has already been too busy (rule 27)."""
+    if (view.booking_changes_last_hour >= BOOKING_CHANGES_PER_HOUR
+            or view.staff_changes_today >= STAFF_CHANGES_PER_DAY):  # fmt: skip
+        return _result("escalate", "rate_limit", "T1")
+    return _result("act", "ok", "T1")
+
+
+def _decide_charge(amount, entities, view) -> Decision:
+    # 20-24
+    if amount == 0:
+        return _result("ask", "missing:amount")
+    if amount >= LIKELY_TYPO and not entities.get("amount_confirmed"):
+        return _result("ask", "confirm_amount")
+    if amount > APPROVER_CAP:
+        return _result("escalate", "above_cap", "T3")
+    if amount > AUTO_CAP:
+        return _result("confirm", "needs_approver", "T2")
+    if view.auto_total_today + amount > AUTO_CAP:
+        return _result("escalate", "cumulative_cap", "T2")
+    return _automatic(view)
+
+
+def _decide_move(entities, booking, view) -> Decision:
+    target = view.target_bed
+    # 19: gender comes before availability, so a forbidden dorm is never offered as "try another bed"
+    if target and target.exists and target.room_gender in ("male", "female"):
+        if target.room_gender != booking.guest_gender:
+            return _result("escalate", "gender_dorm", "T3")
+    # 25
+    if not target or not target.exists or not target.free:
+        return _result("ask", "bed_unavailable")
+    if entities.get("wants_lower") and not target.is_lower:
+        return _result("ask", "bed_unavailable")
+    # 26: same dorm type is automatic
+    source = next((b for b in booking.beds if b.number == entities.get("from_bed")), booking.beds[0])
+    if (target.room_gender, target.bed_class) != (source.room_gender, source.bed_class):
+        return _result("confirm", "needs_approver", "T2")
+    return _automatic(view)
+
+
+def _decide_locker(entities, booking, view) -> Decision:
+    number = entities.get("locker")
+    locker = next((k for k in booking.lockers if number is None or k.number == number), None)
+    if locker is None:
+        return _result("refuse", "no_locker")
+    if locker.status == "battery_dead":
+        return _result("escalate", "locker_battery")
+    if locker.status == "wrong_assignment":
+        return _result("escalate", "locker_wrong_assignment")
+    return _automatic(view)
+
+
+def _decide_id_upload(booking, view) -> Decision:
+    if booking.id_status != "failed":
+        return _result("act", "nothing_to_do", "T0")
+    if booking.id_error == "booking_pending":
+        return _result("act", "id_blocked_by_booking", "T0")
+    if booking.id_error == "foreign_id_rejected":
+        return _result("escalate", "id_foreign_rejected") if booking.id_retries else _automatic(view)
+    if booking.id_error in CLEARABLE_ID_ERRORS:
+        return _automatic(view)
+    return _result("escalate", "id_backend_fault")
+
+
+def _decide_payment(view) -> Decision:
+    gateway = view.payment.gateway_status
+    if gateway != "captured":
+        return _result("escalate", f"payment_{gateway}")
+    if view.payment.booking_status != "pending":
+        return _result("act", "nothing_to_do", "T0")
+    return _automatic(view)
+
+
+def _decide_early_checkin(checkin) -> Decision:
+    if checkin.blocker is None:
+        return _result("act", "nothing_to_do", "T0")
+    if checkin.blocker not in ("not_approved", "wrong_date"):
+        return _result("act", "checkin_blocked", "T0")
+    return _result("confirm", "needs_approver", "T2")
