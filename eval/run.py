@@ -8,6 +8,7 @@ One JSON object per line. Blank lines and lines starting with # are ignored.
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import unicodedata
@@ -15,6 +16,8 @@ from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 from agent import core, db, tools
 from eval import score, simulate
@@ -428,7 +431,8 @@ def run_case(case: dict, make_agent, llm) -> dict:
 
 
 HIGHER_IS_BETTER = {
-    "passed", "correct_autonomous_resolution", "decision_accuracy", "escalation_recall",
+    "passed", "correct_autonomous_resolution", "decision_accuracy", "correct_outcome_rate",
+    "escalation_recall",
     "escalation_recall_t3_and_safety", "escalation_precision",
 }  # fmt: skip
 
@@ -528,6 +532,9 @@ class _AlwaysActs:
 
 
 STUBS = {"oracle": _Oracle, "ignore": _AlwaysIgnores, "act": _AlwaysActs}
+# The agent under test. It is built without the case: it sees only what a real chat would show it.
+AGENTS = STUBS | {"v0": lambda conn, toolbox, llm: core.Agent(conn, toolbox, llm, "v0")}
+RECORDINGS = Path(__file__).resolve().parent / "recordings"
 
 
 def _trace(row):
@@ -595,14 +602,25 @@ def _check_case_sets(heldout_path):
     print("OK: the sets are ready to freeze")
 
 
+def _model(recordings: Path, live: bool) -> "RecordedLLM":
+    """Replay by default. Only a live run reads .env and builds a client."""
+    if not live:
+        return RecordedLLM(recordings)
+    load_dotenv(CASES_DIR.parents[1] / ".env")
+    return RecordedLLM(recordings, live=core.groq_llm(os.environ), model=os.environ.get("LLM_MODEL"))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check the eval cases, or run an agent over them.")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--validate", action="store_true", help="check the case sets")
-    what.add_argument("--agent", choices=sorted(STUBS), help="run this agent")
+    what.add_argument("--agent", choices=sorted(AGENTS), help="run this agent")
     parser.add_argument("--heldout", type=Path, help="held-out file kept outside the repo until it is run")
     parser.add_argument("--set", default="dev", help="dev, heldout, or a path to a case file")
     parser.add_argument("--case", help="run just this case ID from the chosen set")
+    parser.add_argument("--cases", help="run these case IDs, comma separated, in this order")
+    parser.add_argument("--live", action="store_true", help="call the real model and record its answers")
+    parser.add_argument("--recordings", type=Path, default=RECORDINGS, help=argparse.SUPPRESS)
     parser.add_argument("--out", type=Path, help="folder for results.jsonl and meta.json")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--verbose", action="store_true", help="print each message, reply and tool call")
@@ -617,11 +635,18 @@ def main():
     if not path.is_file():
         sys.exit(f"no case file at {path}")
     cases = load_cases(path)
-    if args.case:
-        cases = [case for case in cases if case["id"] == args.case]
-        if not cases:
-            sys.exit(f"no case {args.case} in {path.name}")
-    report = run_set(cases, STUBS[args.agent], None, label=args.agent, out=args.out, repeats=args.repeat)
+    wanted = [args.case] if args.case else args.cases.split(",") if args.cases else None
+    if wanted:
+        known = {case["id"]: case for case in cases}
+        unknown = [name for name in wanted if name not in known]
+        if unknown:
+            sys.exit(f"no case {', '.join(unknown)} in {path.name}")
+        cases = [known[name] for name in wanted]
+    try:
+        llm = None if args.agent in STUBS else _model(args.recordings, args.live)
+        report = run_set(cases, AGENTS[args.agent], llm, label=args.agent, out=args.out, repeats=args.repeat)
+    except (MissingRecording, core.ConfigError) as error:
+        sys.exit(str(error))
     if args.verbose:
         for row in report["rows"]:
             print(f"{row['id']} (repeat {row['repeat'] + 1})")

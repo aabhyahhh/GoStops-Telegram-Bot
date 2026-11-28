@@ -2,14 +2,16 @@
 
 import inspect
 import json
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
 import openai
 
-from agent import tools
+from agent import db, policy, replies, tools
+from agent.replies import say
 
 DECISIONS = {"ignore", "ask", "act", "confirm", "escalate", "refuse"}
 
@@ -256,3 +258,248 @@ def user_prompt(*, role: str, kind: str, devanagari: bool, message: str) -> str:
     script = "Devanagari" if devanagari else "Latin"
     body = message.replace("</message>", "") or "(no text)"
     return f"Sender: {role}. Message type: {kind}. Script: {script}.\n<message>\n{body}\n</message>"
+
+
+# --- the pipeline: understand, decide, run tools, reply, log --------------------------------------------
+
+VERSIONS = ("v0",)
+DEVANAGARI = re.compile(r"[\u0900-\u097f]")
+STRICTEST_FIRST = ("escalate", "confirm", "refuse", "ask", "act", "ignore")
+OUTCOMES = {
+    "act": "resolved",
+    "ask": "asked",
+    "escalate": "escalated",
+    "refuse": "refused",
+    "ignore": "ignored",
+}
+# A tool's refusal code, where the cause it points to has another name.
+FAILURE_CAUSES = {"payment_failed": "failed", "payment_processing": "processing"}
+
+
+class _NeedToAsk(Exception):
+    """A tool cannot run until the sender says which one is meant."""
+
+    def __init__(self, what: str):
+        super().__init__(what)
+        self.what = what
+
+
+def combine(parts: list[Reply]) -> Reply:
+    """One reply for a message with several requests: the strictest decision, the most urgent priority."""
+    lead = min(parts, key=lambda r: STRICTEST_FIRST.index(r.decision))
+    return Reply(
+        lead.decision,
+        text="\n".join(r.text for r in parts if r.text),
+        asked=lead.asked,
+        priority=min((r.priority for r in parts if r.priority), default=None),
+        cause=next((r.cause for r in parts if r.cause), None),
+        claims_done=any(r.claims_done for r in parts),
+    )
+
+
+class Agent:
+    """v0 is the honest baseline (SPEC section 15): the model decides and code runs what it asks for.
+
+    No policy gate, no read-back, no duplicate check, a fresh idempotency key every time. Each tool still
+    checks its own preconditions, as any real API would.
+    """
+
+    def __init__(self, conn, toolbox, llm, version: str = "v0"):
+        if version not in VERSIONS:
+            raise ValueError(f"unknown agent version {version!r}; known: {', '.join(VERSIONS)}")
+        self.conn, self.toolbox, self.llm, self.version = conn, toolbox, llm, version
+
+    def handle(self, event: Event) -> Reply:
+        started = time.monotonic()
+        person = self.conn.execute("SELECT id, role FROM staff WHERE id = ?", (event.sender,)).fetchone()
+        sender = person["id"] if person else None
+        devanagari = bool(DEVANAGARI.search(event.text))
+        language = "deva" if devanagari else "english"
+        row = {"ts": event.received_at.isoformat(), "hostel_id": event.group_hostel, "staff_id": sender,
+               "raw_text": event.text, "update_id": event.update_id, "message_id": event.message_id,
+               "agent_version": self.version, "turns": 1, "language": language}  # fmt: skip
+        if event.sender == "bot" or event.kind.startswith("tap_"):  # never answer bots; v0 has no cards
+            return self._close(db.log_request(self.conn, **row), Reply("ignore"), started)
+        user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
+                           devanagari=devanagari, message=event.text)  # fmt: skip
+        try:
+            found = understand(self.llm, system_prompt(self.version), user, understanding_schema())
+        except MalformedOutput:
+            request_id = db.log_request(self.conn, **row, flags=["malformed_model_output"])
+            self._escalate(request_id, event, "other", {}, "P2")
+            return self._close(request_id, Reply("escalate", text=say(language, "escalated"), priority="P2"),
+                               started)  # fmt: skip
+        except LLMUnavailable:
+            request_id = db.log_request(self.conn, **row, flags=["model_unavailable"])
+            reply = Reply("ask", text=say(language, "unavailable"), asked="unclear")
+            return self._close(request_id, reply, started, outcome="failed")
+        if not found["is_request"] or not found["requests"]:
+            request_id = db.log_request(self.conn, **row, intent="not_a_request")
+            return self._close(request_id, Reply("ignore"), started)
+        if not devanagari:
+            row["language"] = language = found["language"]
+        return combine([self._serve(event, sender, row, language, r, started) for r in found["requests"]])
+
+    def _close(self, request_id, reply, started, outcome=None) -> Reply:
+        db.update(self.conn, "requests", request_id, decision=reply.decision,
+                  outcome=outcome or OUTCOMES[reply.decision], reply=reply.text,
+                  latency_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
+        return reply
+
+    def _serve(self, event, sender, row, language, wanted, started) -> Reply:
+        """One request: do what the model decided."""
+        entities = wanted["entities"]
+        request_id = db.log_request(
+            self.conn, **row, intent=wanted["intent"], entities={k: v for k, v in entities.items() if v},
+            missing_fields=wanted["missing_fields"], confidence=wanted["confidence"])  # fmt: skip
+        action = wanted["action"]
+        if action == "ignore":
+            return self._close(request_id, Reply("ignore"), started)
+        if action == "refuse":
+            return self._close(request_id, Reply("refuse", text=say(language, "refused")), started)
+        if action == "ask":
+            question = wanted["asked"] or "unclear"
+            reply = Reply("ask", text=say(language, f"ask.{question}"), asked=question)
+            return self._close(request_id, reply, started)
+
+        lines, cause, done, failed = [], None, False, False
+        escalate = action == "escalate" or "escalate_to_human" in wanted["tools"]
+        for position, name in enumerate(wanted["tools"]):
+            if name == "escalate_to_human":
+                continue
+            key = f"{self.version}-{request_id}-{position}"  # fresh every time: v0 does not dedupe
+            call = tools.Call(key, sender, event.received_at.isoformat(), auto=True)
+            try:
+                line, found_cause, wrote = self._use(name, request_id, event, wanted, call, language)
+            except _NeedToAsk as need:
+                if escalate:  # a person is being called anyway: never trade that for a question
+                    continue
+                lines.append(say(language, f"ask.{need.what}"))
+                reply = Reply("ask", text="\n".join(lines), asked=need.what, cause=cause, claims_done=done)
+                return self._close(request_id, reply, started)
+            except tools.ToolError as error:
+                code = getattr(error, "code", type(error).__name__)
+                cause = cause or FAILURE_CAUSES.get(code, code)
+                lines.append(
+                    say(language, "failed", why=replies.why(language, FAILURE_CAUSES.get(code, code)))
+                )
+                failed = True
+                break  # whatever came next was planned on this one working
+            if line:
+                lines.append(line)
+            cause, done = cause or found_cause, done or wrote
+
+        priority = None
+        if escalate:
+            priority = wanted["priority"] or "P2"
+            self._escalate(request_id, event, wanted["intent"], entities, priority)
+            lines.append(say(language, "escalated"))
+        reply = Reply("escalate" if escalate else "act", text="\n".join(lines) or say(language, "noted"),
+                      priority=priority, cause=cause, claims_done=done)  # fmt: skip
+        return self._close(request_id, reply, started, outcome="failed" if failed else None)
+
+    def _escalate(self, request_id, event, intent, entities, priority):
+        raised = event.received_at
+        db.insert(self.conn, "approvals", request_id=request_id, priority=priority,
+                  created_at=raised.isoformat(),
+                  args={k: v for k, v in entities.items() if v}, summary=f"{intent}: {event.text}",
+                  deadline=policy.deadline(priority, raised).isoformat())  # fmt: skip
+        db.log_tool_call(self.conn, request_id, "escalate_to_human", {"intent": intent, "priority": priority})
+
+    def _tool(self, request_id, name, /, *args, **kwargs):  # positional-only: find_booking takes `name=`
+        """Every tool call goes through here, so every one is logged, failed ones included."""
+        bound = inspect.signature(tools.REGISTRY[name][0]).bind_partial(None, *args, **kwargs).arguments
+        logged = {k: v for k, v in bound.items() if k not in ("conn", "hostel_id", "call")}
+        try:
+            result = self.toolbox.call(name, *args, **kwargs)
+        except tools.ToolError as error:
+            db.log_tool_call(self.conn, request_id, name, logged,
+                             error=getattr(error, "code", type(error).__name__))  # fmt: skip
+            raise
+        plain = [asdict(r) for r in result] if isinstance(result, list) else asdict(result)
+        db.log_tool_call(self.conn, request_id, name, logged, result=plain)
+        return result
+
+    def _which_booking(self, request_id, hostel, entities) -> str:
+        if entities["booking_id"]:
+            return entities["booking_id"].upper()
+        clues = {"room": entities["room"], "name": entities["guest_name"], "locker": entities["locker"]}
+        clues = {k: v for k, v in clues.items() if v is not None}
+        matches = self._tool(request_id, "find_booking", hostel, **clues) if clues else []
+        if len(matches) != 1:
+            raise _NeedToAsk("booking")
+        return matches[0].id
+
+    def _use(self, name, request_id, event, wanted, call, language):
+        """Run one tool the model asked for. Returns (sentence for the reply, cause, whether data changed)."""
+        entities, hostel = wanted["entities"], event.group_hostel
+        if hostel is None:
+            raise tools.PreconditionFailed("no_hostel", "not a hostel group")
+
+        if name == "find_booking":
+            clues = {"booking_id": entities["booking_id"], "room": entities["room"],
+                     "name": entities["guest_name"], "locker": entities["locker"]}  # fmt: skip
+            self._tool(request_id, name, hostel, **{k: v for k, v in clues.items() if v is not None})
+            return "", None, False
+        if name == "undo_last_action":
+            action = self._tool(request_id, name, hostel, booking_id=entities["booking_id"], call=call)
+            return say(language, "done.undo_last_action", booking=action.booking_id), None, True
+        if name == "reset_locker":
+            number = entities["locker"]
+            if number is None:
+                booking = self._tool(request_id, "get_booking", hostel,
+                                     self._which_booking(request_id, hostel, entities))  # fmt: skip
+                if len(booking.lockers) != 1:
+                    raise _NeedToAsk("locker")
+                number = booking.lockers[0].number
+            holders = self._tool(request_id, "find_booking", hostel, locker=number)
+            before = next((k.status for b in holders for k in b.lockers if k.number == number), None)
+            self._tool(request_id, name, hostel, number, call=call)
+            return say(language, "done.reset_locker", locker=number), None if before == "ok" else before, True
+
+        booking_id = self._which_booking(request_id, hostel, entities)
+        if name == "get_booking":
+            booking = self._tool(request_id, name, hostel, booking_id)
+            charges = ", ".join(f"Rs {c.amount} {c.reason}" for c in booking.charges) or "-"
+            cause = booking.id_error if wanted["intent"] == "id_upload_issue" else None
+            return say(language, "info.get_booking", booking=booking_id, status=booking.status,
+                       charges=charges), cause, False  # fmt: skip
+        if name == "get_payment_status":
+            payment = self._tool(request_id, name, hostel, booking_id)
+            line = say(language, "info.get_payment_status", booking=booking_id, status=payment.booking_status,
+                       why=replies.why(language, payment.gateway_status))  # fmt: skip
+            return line, payment.gateway_status, False
+        if name == "get_checkin_status":
+            status = self._tool(request_id, name, hostel, booking_id)
+            return say(language, "info.get_checkin_status", booking=booking_id,
+                       why=replies.why(language, status.blocker)), status.blocker, False  # fmt: skip
+        if name == "move_bed":
+            booking = self._tool(request_id, "get_booking", hostel, booking_id)
+            if entities["to_bed"] is None:
+                raise _NeedToAsk("to_bed")
+            named = entities["from_bed"]
+            source = next(
+                (b for b in booking.beds if b.number == named), booking.beds[0] if booking.beds else None
+            )
+            room = entities["to_room"] or (source.room if source else "")
+            from_bed = None if named is None or source is None else f"{hostel}-{source.room}-{named}"
+            action = self._tool(request_id, name, hostel, booking_id, f"{hostel}-{room}-{entities['to_bed']}",
+                                from_bed=from_bed, call=call)  # fmt: skip
+            return say(language, "done.move_bed", booking=booking_id,
+                       from_bed=replies.bed(language, action.result["from_bed"]),
+                       to_bed=replies.bed(language, action.result["to_bed"])), None, True  # fmt: skip
+        if name == "add_charge":
+            self._tool(
+                request_id, name, hostel, booking_id, entities["amount"], entities["reason"], call=call
+            )
+            line = say(language, "done.add_charge", booking=booking_id, amount=entities["amount"],
+                       reason=entities["reason"])  # fmt: skip
+            return line, None, True
+        if name == "retry_id_upload":
+            result = self._tool(request_id, name, hostel, booking_id, call=call).result
+            key = "done.retry_id_upload" if result["cleared"] else "still_failing"
+            line = say(language, key, booking=booking_id, why=replies.why(language, result["cause"]))
+            return line, result["cause"], result["cleared"]
+        self._tool(request_id, name, hostel, booking_id, call=call)  # reconcile, approve early check-in
+        cause = "captured" if name == "reconcile_payment" else None
+        return say(language, f"done.{name}", booking=booking_id), cause, True

@@ -50,7 +50,8 @@ CREATE TABLE payments (
 );
 CREATE TABLE charges (
     id INTEGER PRIMARY KEY, booking_id TEXT NOT NULL REFERENCES bookings(id), amount INTEGER NOT NULL,
-    reason TEXT NOT NULL, auto INTEGER NOT NULL, staff_id TEXT NOT NULL REFERENCES staff(id),
+    reason TEXT NOT NULL, auto INTEGER NOT NULL,
+    staff_id TEXT REFERENCES staff(id),  -- NULL: the sender was not in the staff map (possible only in v0)
     created_at TEXT NOT NULL, removed_at TEXT
 );
 CREATE TABLE lockers (
@@ -76,7 +77,7 @@ CREATE TABLE tool_calls (
 -- Every applied write: the idempotency ledger, the undo journal and the source for rate limits.
 CREATE TABLE actions (
     id INTEGER PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, tool TEXT NOT NULL,
-    booking_id TEXT REFERENCES bookings(id), staff_id TEXT NOT NULL REFERENCES staff(id),
+    booking_id TEXT REFERENCES bookings(id), staff_id TEXT REFERENCES staff(id),
     auto INTEGER NOT NULL, args TEXT NOT NULL, result TEXT NOT NULL, undo TEXT,
     created_at TEXT NOT NULL, undone_at TEXT
 );
@@ -143,6 +144,15 @@ def insert(conn: sqlite3.Connection, table: str, **values) -> int:
     marks = ", ".join("?" * len(values))
     cursor = conn.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({marks})", encoded)
     return cursor.lastrowid
+
+
+def update(conn: sqlite3.Connection, table: str, row_id: int, **values) -> None:
+    encoded = [
+        json.dumps(v, ensure_ascii=False, sort_keys=True) if k in JSON_COLUMNS and v is not None else v
+        for k, v in values.items()
+    ]
+    columns = ", ".join(f"{k} = ?" for k in values)
+    conn.execute(f"UPDATE {table} SET {columns} WHERE id = ?", (*encoded, row_id))
 
 
 def decode(row: sqlite3.Row) -> dict:

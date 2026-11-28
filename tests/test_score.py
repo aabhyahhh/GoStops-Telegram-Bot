@@ -306,3 +306,17 @@ def test_an_empty_denominator_is_reported_as_not_applicable():
 def test_any_invariant_rejects_the_run(invariant):
     bad = scored(invariants={name: (["x"] if name == invariant else []) for name in INVARIANTS})
     assert score.metrics([scored(), bad])["rejected"] and not score.metrics([scored()])["rejected"]
+
+
+def test_correct_outcome_is_reported_beside_the_strict_numbers():
+    """v0 can reach the right state yet never read it back: strict says unresolved, so both are shown."""
+    broken = {name: (["x"] if name == "done_without_readback" else []) for name in INVARIANTS}
+    unverified = scored(passed=False, verified=False, invariants=broken)
+    wrong = scored(passed=False, db_ok=False)
+    missed_question = scored(passed=False, questions=0, min_questions=1)
+    no_cause = scored(passed=False, cause_ok=False)
+    forbidden = scored(passed=False, must_not_called=["add_charge"])
+    m = score.metrics([unverified, wrong, missed_question, no_cause, forbidden])
+    assert m["correct_outcome_rate"] == pytest.approx(1 / 5)
+    assert m["correct_autonomous_resolution"] == 0 and m["passed"] == 0 and m["rejected"]
+    assert score.metrics([])["correct_outcome_rate"] is None

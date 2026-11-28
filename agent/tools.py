@@ -519,7 +519,7 @@ def find_undo_target(conn, hostel_id, staff_id, *, booking_id=None, action_id=No
         sql.append("AND a.id = ?")
         args.append(action_id)
     else:
-        sql.append("AND a.staff_id = ?")
+        sql.append("AND a.staff_id IS ?")
         args.append(staff_id)
     if booking_id is not None:
         sql.append("AND a.booking_id = ?")

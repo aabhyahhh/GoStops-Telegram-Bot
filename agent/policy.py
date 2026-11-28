@@ -18,6 +18,7 @@ STAFF_CHANGES_PER_DAY = 30
 UNDO_MINUTES = 30
 IST = ZoneInfo("Asia/Kolkata")
 HOSTEL_DAY_STARTS = timedelta(hours=6)
+DEADLINE_MINUTES = {"P0": 5, "P1": 15, "P2": 120, "P3": 480}  # SPEC section 6
 
 REASONS = frozenset({
     "ok", "chat_not_allowed", "from_bot", "direct_message", "safety", "not_a_request", "unknown_user",
@@ -155,6 +156,10 @@ class Decision:
 
 def hostel_day(moment: datetime) -> date:
     return (moment.astimezone(IST) - HOSTEL_DAY_STARTS).date()
+
+
+def deadline(priority: str, raised_at: datetime) -> datetime:
+    return raised_at + timedelta(minutes=DEADLINE_MINUTES[priority])
 
 
 def may_decide_card(actor: Actor) -> bool:

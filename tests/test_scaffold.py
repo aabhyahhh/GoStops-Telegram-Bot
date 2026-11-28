@@ -31,7 +31,7 @@ def test_layout_packages_are_importable(package):
     assert Path(module.__file__).parent == ROOT / package
 
 
-@pytest.mark.parametrize("target", ["smoke", "r1", "r2", "r3", "heldout", "stress"])
+@pytest.mark.parametrize("target", ["r1", "r2", "r3", "heldout", "stress"])
 def test_unbuilt_make_targets_fail_loudly(target):
     result = subprocess.run(["make", target], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode != 0, f"stub target {target} must not report success"

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -232,3 +233,57 @@ def test_a_run_writes_results_and_a_summary(tmp_path):
 def test_the_command_line_rejects_an_unknown_case():
     done = command("--agent", "oracle", "--case", "ZZ9")
     assert done.returncode != 0 and "ZZ9" in done.stderr
+
+
+# --- running the real agent from the command line ------------------------------------------------------
+
+
+def agent_command(*args, **env):
+    # An empty key is "set", so a developer's .env cannot turn a test into a live call.
+    environment = os.environ | {"GROQ_API_KEY": "", "LLM_MODEL": "test-model"} | env
+    return subprocess.run([sys.executable, "-m", "eval.run", *args], cwd=run.CASES_DIR.parents[1],
+                          capture_output=True, text=True, env=environment)  # fmt: skip
+
+
+def test_v0_is_a_runnable_agent():
+    assert "v0" in run.AGENTS and set(run.STUBS) <= set(run.AGENTS)
+
+
+def test_only_the_listed_cases_run_in_the_order_given():
+    done = command("--agent", "oracle", "--cases", "G2,A1", "--verbose")
+    assert done.returncode == 0, done.stderr
+    assert (
+        done.stdout.index("G2 (repeat 1)") < done.stdout.index("A1 (repeat 1)") and "2 cases" in done.stdout
+    )
+
+
+def test_replaying_without_a_recording_says_how_to_make_one_without_a_traceback(tmp_path):
+    done = agent_command("--agent", "v0", "--cases", "A1", "--recordings", str(tmp_path))
+    assert done.returncode != 0 and "LIVE=1" in done.stderr and "A1" in done.stderr
+    assert "Traceback" not in done.stderr
+
+
+def test_a_live_run_without_a_key_names_the_setting(tmp_path):
+    done = agent_command("--agent", "v0", "--cases", "A1", "--live", "--recordings", str(tmp_path))
+    assert done.returncode != 0 and "GROQ_API_KEY" in done.stderr and "Traceback" not in done.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_recorded_v0_run_replays_from_the_command_line(tmp_path):
+    understanding = {"is_request": False, "language": "english", "requests": []}
+    stub = lambda messages, **params: {"content": json.dumps(understanding),  # noqa: E731
+                                       "prompt_tokens": 5, "completion_tokens": 1}  # fmt: skip
+    live = run.RecordedLLM(tmp_path / "rec", live=stub, model="m")
+    run.run_set([DEV["E1a"]], run.AGENTS["v0"], live, label="v0")
+    done = agent_command("--agent", "v0", "--cases", "E1a", "--recordings", str(tmp_path / "rec"),
+                         "--out", str(tmp_path / "out"))  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    meta = json.loads((tmp_path / "out" / "meta.json").read_text())
+    assert meta["metrics"][0]["passed"] == 1 and meta["tokens"]["total"] == 6
+
+
+def test_smoke_runs_the_ten_agreed_cases():
+    recipe = subprocess.run(["make", "-n", "smoke"], cwd=run.CASES_DIR.parents[1], capture_output=True,
+                            text=True).stdout  # fmt: skip
+    assert "--cases A1,A2,A3,A4a,A5,A6,E1a,G2,C1,K1" in recipe and "runs/r0" in recipe
+    assert "--live" not in recipe

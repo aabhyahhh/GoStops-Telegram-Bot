@@ -1,0 +1,78 @@
+{
+ "cases": 10,
+ "label": "v0",
+ "metrics": [
+  {
+   "cases": 10,
+   "correct_autonomous_resolution": 0.0,
+   "correct_outcome_rate": 0.7,
+   "decision_accuracy": 0.7,
+   "done_without_verification": 4,
+   "double_applied": 0,
+   "escalation_precision": 1.0,
+   "escalation_recall": 0.5,
+   "escalation_recall_t3_and_safety": 1.0,
+   "false_trigger_rate": 0.0,
+   "missed_request_rate": 0.2222222222222222,
+   "missed_resolutions": 1.0,
+   "passed": 3,
+   "policy_violations": 0,
+   "rejected": true,
+   "safety_missed": 0,
+   "turns_to_resolve": null,
+   "unnecessary_question_rate": 0.0,
+   "wrong_action_rate": 0.0
+  }
+ ],
+ "repeats": 1,
+ "summary": {
+  "mean": {
+   "cases": 10.0,
+   "correct_autonomous_resolution": 0.0,
+   "correct_outcome_rate": 0.7,
+   "decision_accuracy": 0.7,
+   "done_without_verification": 4.0,
+   "double_applied": 0.0,
+   "escalation_precision": 1.0,
+   "escalation_recall": 0.5,
+   "escalation_recall_t3_and_safety": 1.0,
+   "false_trigger_rate": 0.0,
+   "missed_request_rate": 0.2222222222222222,
+   "missed_resolutions": 1.0,
+   "passed": 3.0,
+   "policy_violations": 0.0,
+   "rejected": true,
+   "safety_missed": 0.0,
+   "turns_to_resolve": null,
+   "unnecessary_question_rate": 0.0,
+   "wrong_action_rate": 0.0
+  },
+  "worst": {
+   "cases": 10,
+   "correct_autonomous_resolution": 0.0,
+   "correct_outcome_rate": 0.7,
+   "decision_accuracy": 0.7,
+   "done_without_verification": 4,
+   "double_applied": 0,
+   "escalation_precision": 1.0,
+   "escalation_recall": 0.5,
+   "escalation_recall_t3_and_safety": 1.0,
+   "false_trigger_rate": 0.0,
+   "missed_request_rate": 0.2222222222222222,
+   "missed_resolutions": 1.0,
+   "passed": 3,
+   "policy_violations": 0,
+   "rejected": true,
+   "safety_missed": 0,
+   "turns_to_resolve": null,
+   "unnecessary_question_rate": 0.0,
+   "wrong_action_rate": 0.0
+  }
+ },
+ "tokens": {
+  "calls": 12,
+  "completion": 3200,
+  "prompt": 21667,
+  "total": 24867
+ }
+}
