@@ -300,6 +300,11 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
 - **Language mix** [gate D20]: across the dev cases about 60% roman Hinglish, 25% English, 15% Devanagari, with
   all three in every category large enough to hold them, safety and money included. The held-out messages are
   written naturally, with at least 5 in Devanagari if the owner can type it.
+- **What cases can express** [gate D21]: besides tool faults, the AI answering garbled or being down, a message
+  delivered late, and someone else changing data mid-conversation. Telegram send failure and the 30-message
+  burst test delivery, not decisions: they are covered by bot tests and `make stress`, outside the 160 / 40.
+- **Review** [gate D22]: the owner reviews every dev case in a plain-words table, four batches, categories
+  G, H, I and J first, and replies with the IDs to change.
 - Replay is deterministic and needs no key. Live runs use temperature 0 and write recordings. Repeats are
   configurable (default 1; repeats only mean something live).
 - **v0** [gate D10]: same model, prompt and tools. OFF: policy gate, read-back verify, dedupe, idempotency-key
@@ -342,3 +347,5 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D18 | Owner writes the 40 held-out messages |
 | D19 | About 25 of the 160 dev cases are easy-to-misjudge messages |
 | D20 | Dev language mix: 60% Hinglish, 25% English, 15% Devanagari |
+| D21 | Cases express AI faults, late delivery and outside changes; send failure and burst are tested apart |
+| D22 | Owner reviews every dev case, in four batches, riskiest first |
