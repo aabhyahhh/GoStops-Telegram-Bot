@@ -184,8 +184,8 @@ An escalation past its deadline raises a developer alert.
 
 ## 8. Conversation
 
-- A pending question belongs to the chat and request. Any known staff member of the same hostel may answer; a
-  user of another hostel is ignored.
+- A pending question belongs to the chat and request. Any known staff member of the same hostel may answer; an
+  answer from a user of another hostel is ignored (for such answers this overrides rule 5 of section 5) [filled].
 - "ek min" / "wait": do nothing. "cancel that request": drop it and confirm briefly.
 - A bare "haan" with two questions pending: ask which one.
 - A correction after an action ("8 chahiye, 7 nahi") is a new linked request, not a duplicate.
@@ -253,7 +253,8 @@ When one message holds several requests, the case lists the most restrictive:
 A recognised repeat of an open request keeps the original's decision label, with no second card or change [filled].
 More labels [filled]: an edit to a message the agent already acted on = `act` (an answer, no new change); an
 escalation caused by a failed tool carries the tier of the action that failed; after an AI outage the replayed
-message is judged by its normal outcome.
+message is judged by its normal outcome. Dropping an open question on request ("cancel that request") = `act` (a short
+confirmation, no change). A redelivered update is not a turn the agent decides on [filled].
 
 ## 13. Error taxonomy
 

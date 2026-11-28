@@ -318,11 +318,15 @@ def _load_if_present(path: Path) -> list[dict]:
 def main():
     parser = argparse.ArgumentParser(description="Check the eval case sets.")
     parser.add_argument("--validate", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--heldout", type=Path, help="held-out file kept outside the repo until it is run")
+    args = parser.parse_args()
+    if args.heldout and not args.heldout.is_file():
+        sys.exit(f"no held-out file at {args.heldout}")
+    paths = set(CASES_DIR.glob("*.jsonl")) | ({args.heldout} if args.heldout else set())
     try:
-        load_cases(*sorted(CASES_DIR.glob("*.jsonl")))  # every file valid, no ID used twice
+        load_cases(*sorted(paths))  # every file valid, no ID used twice
         dev = _load_if_present(CASES_DIR / "dev.jsonl")
-        heldout = _load_if_present(CASES_DIR / "heldout.jsonl")
+        heldout = _load_if_present(args.heldout or CASES_DIR / "heldout.jsonl")
     except CaseError as error:
         sys.exit(f"invalid case: {error}")
     counts = Counter(case["category"] for case in dev)

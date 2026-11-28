@@ -13,7 +13,7 @@ seed:
 	$(PY) -m mock.seed
 
 validate-cases:
-	$(PY) -m eval.run --validate
+	$(PY) -m eval.run --validate $(if $(HELDOUT),--heldout $(HELDOUT))
 
 $(STUBS):
 	@echo "make $@: not built yet (see TASKS.md)"; exit 1

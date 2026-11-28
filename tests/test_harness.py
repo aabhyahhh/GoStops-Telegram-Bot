@@ -496,3 +496,34 @@ def test_review_says_what_a_forward_or_an_edit_is(kind, words):
     turns = [{"from": "staff", "text": "abc", "kind": kind}]
     text = review(turns=turns)
     assert words in text and f"[{kind}]" not in text
+
+
+# --- the held-out file can live outside the repo until the one held-out run ------------------------
+
+
+def validate(*extra):
+    command = [sys.executable, "-m", "eval.run", "--validate", *extra]
+    return subprocess.run(command, cwd=run.CASES_DIR.parents[1], capture_output=True, text=True)
+
+
+def test_validate_reads_a_heldout_file_from_anywhere(tmp_path):
+    outside = write(tmp_path, VALID | {"id": "H-X1"}, name="elsewhere.jsonl")
+    result = validate("--heldout", str(outside))
+    assert "held-out 1 cases" in result.stdout
+
+
+def test_validate_catches_a_heldout_id_that_dev_already_uses(tmp_path):
+    result = validate("--heldout", str(write(tmp_path, VALID | {"id": "G2"}, name="elsewhere.jsonl")))
+    assert result.returncode != 0 and "duplicate id G2" in result.stderr
+
+
+def test_validate_says_so_when_the_named_heldout_file_is_missing(tmp_path):
+    result = validate("--heldout", str(tmp_path / "nope.jsonl"))
+    assert result.returncode != 0 and "nope.jsonl" in result.stderr
+
+
+def test_validate_does_not_print_heldout_messages(tmp_path):
+    case = copy.deepcopy(VALID) | {"id": "H-X2"}
+    case["turns"] = [{"from": "staff", "text": "a very secret held-out sentence about towels"}]
+    result = validate("--heldout", str(write(tmp_path, case, name="elsewhere.jsonl")))
+    assert "secret held-out sentence" not in result.stdout + result.stderr
