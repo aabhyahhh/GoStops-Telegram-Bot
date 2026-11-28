@@ -5,8 +5,21 @@ import pytest
 from agent import db
 
 TABLES = {
-    "staff", "hostels", "rooms", "beds", "guests", "bookings", "booking_beds", "payments", "charges",
-    "lockers", "approvals", "requests", "tool_calls", "actions", "lessons",
+    "staff",
+    "hostels",
+    "rooms",
+    "beds",
+    "guests",
+    "bookings",
+    "booking_beds",
+    "payments",
+    "charges",
+    "lockers",
+    "approvals",
+    "requests",
+    "tool_calls",
+    "actions",
+    "lessons",
 }
 
 
@@ -32,9 +45,21 @@ def test_schema_creates_exactly_the_expected_tables(conn):
 
 def test_request_row_with_tool_calls_round_trips(staffed):
     request_id = db.log_request(
-        staffed, ts="2026-11-28T10:00:00+05:30", hostel_id="H1", staff_id="u1", raw_text="204 ID fail",
-        language="hinglish", intent="id_upload_issue", entities={"room": "204"}, missing_fields=[],
-        confidence=0.9, tier="T1", decision="act", outcome="resolved", turns=1, latency_ms=120,
+        staffed,
+        ts="2026-11-28T10:00:00+05:30",
+        hostel_id="H1",
+        staff_id="u1",
+        raw_text="204 ID fail",
+        language="hinglish",
+        intent="id_upload_issue",
+        entities={"room": "204"},
+        missing_fields=[],
+        confidence=0.9,
+        tier="T1",
+        decision="act",
+        outcome="resolved",
+        turns=1,
+        latency_ms=120,
         agent_version="v0",
     )
     db.log_tool_call(staffed, request_id, "get_booking", {"room": "204"}, result={"id": "GS1"})
@@ -46,7 +71,11 @@ def test_request_row_with_tool_calls_round_trips(staffed):
     assert row["raw_text"] == "204 ID fail" and row["outcome"] == "resolved"
     first, second = row["tool_calls"]
     assert (first["name"], first["args"], first["result"], first["error"]) == (
-        "get_booking", {"room": "204"}, {"id": "GS1"}, None)
+        "get_booking",
+        {"room": "204"},
+        {"id": "GS1"},
+        None,
+    )
     assert (second["name"], second["result"], second["error"]) == ("retry_id_upload", None, "timeout")
 
 
@@ -54,11 +83,14 @@ def test_missing_request_reads_as_none(conn):
     assert db.get_request(conn, 999) is None
 
 
-@pytest.mark.parametrize("table, values", [
-    ("tool_calls", {"request_id": 999, "name": "x", "args": {}, "ts": "t"}),
-    ("rooms", {"id": "H9-1", "hostel_id": "H9", "number": "1", "gender": "male", "bed_class": "6-bed"}),
-    ("staff", {"id": "u9", "name": "x", "role": "staff", "hostel_id": "H9"}),
-])
+@pytest.mark.parametrize(
+    "table, values",
+    [
+        ("tool_calls", {"request_id": 999, "name": "x", "args": {}, "ts": "t"}),
+        ("rooms", {"id": "H9-1", "hostel_id": "H9", "number": "1", "gender": "male", "bed_class": "6-bed"}),
+        ("staff", {"id": "u9", "name": "x", "role": "staff", "hostel_id": "H9"}),
+    ],
+)
 def test_foreign_keys_are_enforced(conn, table, values):
     with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
         db.insert(conn, table, **values)
@@ -71,8 +103,15 @@ def test_request_rejects_labels_outside_the_spec(staffed, field, value):
 
 
 def test_idempotency_key_is_unique(staffed):
-    action = {"idempotency_key": "k1", "tool": "add_charge", "staff_id": "u1", "auto": 1, "args": {},
-              "result": {}, "created_at": "t"}
+    action = {
+        "idempotency_key": "k1",
+        "tool": "add_charge",
+        "staff_id": "u1",
+        "auto": 1,
+        "args": {},
+        "result": {},
+        "created_at": "t",
+    }
     db.insert(staffed, "actions", **action)
     with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
         db.insert(staffed, "actions", **action)

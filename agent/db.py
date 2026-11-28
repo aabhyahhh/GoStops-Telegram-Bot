@@ -93,8 +93,18 @@ CREATE TABLE lessons (
 """
 
 JSON_COLUMNS = {
-    "entities", "missing_fields", "flags", "args", "result", "undo", "snapshot", "source_case_ids",
+    "entities",
+    "missing_fields",
+    "flags",
+    "args",
+    "result",
+    "undo",
+    "snapshot",
+    "source_case_ids",
 }
+
+# Bookings in these states hold no bed and accept no change.
+CLOSED_STATUSES = ("checked_out", "cancelled")
 
 _savepoints = count()
 
@@ -135,9 +145,7 @@ def insert(conn: sqlite3.Connection, table: str, **values) -> int:
 
 
 def decode(row: sqlite3.Row) -> dict:
-    return {
-        k: json.loads(row[k]) if k in JSON_COLUMNS and row[k] is not None else row[k] for k in row.keys()
-    }
+    return {k: json.loads(row[k]) if k in JSON_COLUMNS and row[k] is not None else row[k] for k in row.keys()}
 
 
 def log_request(conn: sqlite3.Connection, **fields) -> int:
@@ -145,8 +153,17 @@ def log_request(conn: sqlite3.Connection, **fields) -> int:
 
 
 def log_tool_call(conn, request_id, name, args, *, result=None, error=None, verified=None, ts=None) -> int:
-    return insert(conn, "tool_calls", request_id=request_id, name=name, args=args, result=result,
-                  error=error, verified=verified, ts=ts or datetime.now(UTC).isoformat())
+    return insert(
+        conn,
+        "tool_calls",
+        request_id=request_id,
+        name=name,
+        args=args,
+        result=result,
+        error=error,
+        verified=verified,
+        ts=ts or datetime.now(UTC).isoformat(),
+    )
 
 
 def get_request(conn: sqlite3.Connection, request_id: int) -> dict | None:

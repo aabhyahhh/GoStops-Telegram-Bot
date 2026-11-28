@@ -6,7 +6,7 @@ Every view that leaves this module carries masked personal data only.
 from dataclasses import dataclass
 from difflib import get_close_matches
 
-CLOSED = ("checked_out", "cancelled")
+from agent import db
 
 
 class ToolError(Exception):
@@ -19,6 +19,34 @@ class NotFound(ToolError):
 
 class WrongHostel(ToolError):
     pass
+
+
+class PreconditionFailed(ToolError):
+    """The write was not applied. `code` says why, in a form replies and policy can use."""
+
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(f"{code}: {message}" if message else code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Call:
+    """Who is writing, under which idempotency key, and whether it happened without a human tap."""
+
+    key: str
+    staff_id: str
+    now: str
+    auto: bool
+
+
+@dataclass(frozen=True)
+class Action:
+    id: int
+    tool: str
+    booking_id: str | None
+    result: dict
+    reversible: bool
+    replayed: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,22 +138,38 @@ def get_booking(conn, hostel_id: str, booking_id: str) -> Booking:
     beds = conn.execute(
         "SELECT d.id, r.number AS room, d.number, d.is_lower, r.gender, r.bed_class FROM booking_beds bb "
         "JOIN beds d ON d.id = bb.bed_id JOIN rooms r ON r.id = d.room_id "
-        "WHERE bb.booking_id = ? ORDER BY r.number, d.number", (booking_id,))
+        "WHERE bb.booking_id = ? ORDER BY r.number, d.number",
+        (booking_id,),
+    )
     lockers = conn.execute(
-        "SELECT number, status FROM lockers WHERE booking_id = ? ORDER BY number", (booking_id,))
+        "SELECT number, status FROM lockers WHERE booking_id = ? ORDER BY number", (booking_id,)
+    )
     charges = conn.execute(
-        "SELECT * FROM charges WHERE booking_id = ? AND removed_at IS NULL ORDER BY id", (booking_id,))
+        "SELECT * FROM charges WHERE booking_id = ? AND removed_at IS NULL ORDER BY id", (booking_id,)
+    )
     return Booking(
-        id=row["id"], hostel_id=row["hostel_id"], status=row["status"], guest_name=guest["name"],
-        guest_gender=guest["gender"], checkin_date=row["checkin_date"], checkout_date=row["checkout_date"],
-        ota_ref=row["ota_ref"], hold=guest["hold"], id_status=guest["id_status"],
-        id_error=guest["id_error"], phone_masked=_mask(guest["phone"]),
-        email_masked=_mask_email(guest["email"]), id_masked=_mask(guest["id_number"]),
-        beds=tuple(Bed(b["id"], b["room"], b["number"], bool(b["is_lower"]), b["gender"], b["bed_class"])
-                   for b in beds),
+        id=row["id"],
+        hostel_id=row["hostel_id"],
+        status=row["status"],
+        guest_name=guest["name"],
+        guest_gender=guest["gender"],
+        checkin_date=row["checkin_date"],
+        checkout_date=row["checkout_date"],
+        ota_ref=row["ota_ref"],
+        hold=guest["hold"],
+        id_status=guest["id_status"],
+        id_error=guest["id_error"],
+        phone_masked=_mask(guest["phone"]),
+        email_masked=_mask_email(guest["email"]),
+        id_masked=_mask(guest["id_number"]),
+        beds=tuple(
+            Bed(b["id"], b["room"], b["number"], bool(b["is_lower"]), b["gender"], b["bed_class"])
+            for b in beds
+        ),
         lockers=tuple(Locker(r["number"], r["status"]) for r in lockers),
-        charges=tuple(Charge(c["id"], c["amount"], c["reason"], bool(c["auto"]), c["created_at"])
-                      for c in charges),
+        charges=tuple(
+            Charge(c["id"], c["amount"], c["reason"], bool(c["auto"]), c["created_at"]) for c in charges
+        ),
     )
 
 
@@ -143,14 +187,21 @@ def find_booking(
     """
     if not any([booking_id, room, name, locker]):
         return []
-    sql, args = ["SELECT b.id, b.status, g.name FROM bookings b JOIN guests g ON g.id = b.guest_id "
-                 "WHERE b.hostel_id = ?"], [hostel_id]
+    sql, args = (
+        [
+            "SELECT b.id, b.status, g.name FROM bookings b JOIN guests g ON g.id = b.guest_id "
+            "WHERE b.hostel_id = ?"
+        ],
+        [hostel_id],
+    )
     if booking_id:
         sql.append("AND b.id = ?")
         args.append(str(booking_id).upper())
     if room:
-        sql.append("AND b.id IN (SELECT bb.booking_id FROM booking_beds bb JOIN beds d ON d.id = bb.bed_id "
-                   "JOIN rooms r ON r.id = d.room_id WHERE r.hostel_id = ? AND r.number = ?)")
+        sql.append(
+            "AND b.id IN (SELECT bb.booking_id FROM booking_beds bb JOIN beds d ON d.id = bb.bed_id "
+            "JOIN rooms r ON r.id = d.room_id WHERE r.hostel_id = ? AND r.number = ?)"
+        )
         args += [hostel_id, str(room)]
     if locker:
         sql.append("AND b.id IN (SELECT booking_id FROM lockers WHERE hostel_id = ? AND number = ?)")
@@ -159,7 +210,7 @@ def find_booking(
     if name:
         rows = [r for r in rows if _name_matches(name, r["name"])]
     if (room or name) and not (booking_id or locker):
-        rows = [r for r in rows if r["status"] not in CLOSED] or rows
+        rows = [r for r in rows if r["status"] not in db.CLOSED_STATUSES] or rows
     return [get_booking(conn, hostel_id, r["id"]) for r in rows]
 
 
@@ -179,7 +230,7 @@ def get_payment_status(conn, hostel_id: str, booking_id: str) -> Payment:
 
 
 def _checkin_blocker(booking, id_status: str) -> str | None:
-    if booking["status"] in CLOSED:
+    if booking["status"] in db.CLOSED_STATUSES:
         return "booking_closed"
     if booking["status"] == "checked_in":
         return "already_checked_in"
@@ -199,5 +250,263 @@ def get_checkin_status(conn, hostel_id: str, booking_id: str) -> CheckinStatus:
     """Why early check-in (or check-in) is not showing: the first thing that blocks it."""
     row = _booking_row(conn, hostel_id, booking_id)
     guest = conn.execute("SELECT id_status FROM guests WHERE id = ?", (row["guest_id"],)).fetchone()
-    return CheckinStatus(booking_id, row["status"], row["checkin_date"], row["early_checkin_date"],
-                         bool(row["early_checkin_approved"]), _checkin_blocker(row, guest["id_status"]))
+    return CheckinStatus(
+        booking_id,
+        row["status"],
+        row["checkin_date"],
+        row["early_checkin_date"],
+        bool(row["early_checkin_approved"]),
+        _checkin_blocker(row, guest["id_status"]),
+    )
+
+
+# --- writes ------------------------------------------------------------------------------------
+# Each write checks its own preconditions, applies once per idempotency key, and journals how to
+# reverse itself. All of it happens in one transaction.
+
+
+def _apply(conn, tool: str, args: dict, call: Call, change) -> Action:
+    """Run `change()` once for `call.key`. `change` returns (booking_id, result, undo or None)."""
+    with db.transaction(conn):
+        earlier = conn.execute("SELECT * FROM actions WHERE idempotency_key = ?", (call.key,)).fetchone()
+        if earlier is not None:
+            earlier = db.decode(earlier)
+            if (earlier["tool"], earlier["args"]) != (tool, args):
+                raise PreconditionFailed("key_reused", "idempotency key belongs to a different write")
+            return Action(
+                earlier["id"],
+                tool,
+                earlier["booking_id"],
+                earlier["result"],
+                earlier["undo"] is not None,
+                replayed=True,
+            )
+        booking_id, result, undo = change()
+        action_id = db.insert(
+            conn,
+            "actions",
+            idempotency_key=call.key,
+            tool=tool,
+            booking_id=booking_id,
+            staff_id=call.staff_id,
+            auto=call.auto,
+            args=args,
+            result=result,
+            undo=undo,
+            created_at=call.now,
+        )
+    return Action(action_id, tool, booking_id, result, undo is not None)
+
+
+def _open_booking(conn, hostel_id, booking_id):
+    row = _booking_row(conn, hostel_id, booking_id)
+    if row["status"] in db.CLOSED_STATUSES:
+        raise PreconditionFailed("booking_closed", f"{booking_id} is {row['status']}")
+    return row
+
+
+def _editable_booking(conn, hostel_id, booking_id):
+    row = _open_booking(conn, hostel_id, booking_id)
+    if row["ota_ref"]:
+        raise PreconditionFailed("locked", f"OTA booking {row['ota_ref']} cannot be edited here")
+    return row
+
+
+def _take_bed(conn, hostel_id, booking_id, from_bed, to_bed):
+    target = conn.execute(
+        "SELECT 1 FROM beds d JOIN rooms r ON r.id = d.room_id WHERE d.id = ? AND r.hostel_id = ?",
+        (to_bed, hostel_id),
+    ).fetchone()
+    if target is None:
+        raise PreconditionFailed("no_such_bed", to_bed)
+    marks = ", ".join("?" * len(db.CLOSED_STATUSES))
+    holder = conn.execute(
+        "SELECT 1 FROM booking_beds bb JOIN bookings b ON b.id = bb.booking_id "
+        f"WHERE bb.bed_id = ? AND b.status NOT IN ({marks})",
+        (to_bed, *db.CLOSED_STATUSES),
+    ).fetchone()
+    if holder is not None:
+        raise PreconditionFailed("bed_taken", to_bed)
+    conn.execute(
+        "UPDATE booking_beds SET bed_id = ? WHERE booking_id = ? AND bed_id = ?",
+        (to_bed, booking_id, from_bed),
+    )
+
+
+def _held_beds(conn, booking_id) -> list[str]:
+    rows = conn.execute("SELECT bed_id FROM booking_beds WHERE booking_id = ? ORDER BY bed_id", (booking_id,))
+    return [r["bed_id"] for r in rows]
+
+
+def move_bed(conn, hostel_id, booking_id, to_bed, *, from_bed=None, call: Call) -> Action:
+    def change():
+        _editable_booking(conn, hostel_id, booking_id)
+        held = _held_beds(conn, booking_id)
+        if from_bed is None and len(held) != 1:
+            raise PreconditionFailed("from_bed_required", f"booking holds {len(held)} beds")
+        source = from_bed or held[0]
+        if source not in held:
+            raise PreconditionFailed("bed_not_held", source)
+        _take_bed(conn, hostel_id, booking_id, source, to_bed)
+        result = {"booking_id": booking_id, "from_bed": source, "to_bed": to_bed}
+        return booking_id, result, {"from_bed": source, "to_bed": to_bed}
+
+    args = {"booking_id": booking_id, "to_bed": to_bed, "from_bed": from_bed}
+    return _apply(conn, "move_bed", args, call, change)
+
+
+def add_charge(conn, hostel_id, booking_id, amount, reason, *, call: Call) -> Action:
+    def change():
+        _editable_booking(conn, hostel_id, booking_id)
+        if type(amount) is not int or amount <= 0:
+            raise PreconditionFailed("bad_amount", "a charge is a positive whole number of rupees")
+        if not str(reason or "").strip():
+            raise PreconditionFailed("no_reason")
+        charge_id = db.insert(
+            conn,
+            "charges",
+            booking_id=booking_id,
+            amount=amount,
+            reason=reason,
+            auto=call.auto,
+            staff_id=call.staff_id,
+            created_at=call.now,
+        )
+        result = {"booking_id": booking_id, "charge_id": charge_id, "amount": amount, "reason": reason}
+        return booking_id, result, {"charge_id": charge_id}
+
+    args = {"booking_id": booking_id, "amount": amount, "reason": reason}
+    return _apply(conn, "add_charge", args, call, change)
+
+
+def reset_locker(conn, hostel_id, number, *, call: Call) -> Action:
+    def change():
+        locker = conn.execute(
+            "SELECT * FROM lockers WHERE hostel_id = ? AND number = ?", (hostel_id, number)
+        ).fetchone()
+        if locker is None:
+            raise PreconditionFailed("no_such_locker", str(number))
+        if locker["booking_id"] is None:
+            raise PreconditionFailed("unassigned", f"locker {number}")
+        booking = _booking_row(conn, hostel_id, locker["booking_id"])
+        if booking["status"] != "checked_in":
+            raise PreconditionFailed("not_checked_in", f"guest is {booking['status']}")
+        if locker["status"] in ("battery_dead", "wrong_assignment"):
+            raise PreconditionFailed(locker["status"], "a code reset cannot fix this")
+        conn.execute("UPDATE lockers SET status = 'ok', resets = resets + 1 WHERE id = ?", (locker["id"],))
+        result = {"booking_id": booking["id"], "locker": number, "resets": locker["resets"] + 1}
+        return booking["id"], result, None
+
+    return _apply(conn, "reset_locker", {"number": number}, call, change)
+
+
+CLEARABLE_ID_ERRORS = ("file_too_large", "bad_format", "session_expired")
+
+
+def retry_id_upload(conn, hostel_id, booking_id, *, call: Call) -> Action:
+    def change():
+        booking = _open_booking(conn, hostel_id, booking_id)
+        guest = conn.execute("SELECT * FROM guests WHERE id = ?", (booking["guest_id"],)).fetchone()
+        cause = guest["id_error"]
+        if guest["id_status"] != "failed":
+            raise PreconditionFailed("nothing_to_retry", f"ID status is {guest['id_status']}")
+        if cause in CLEARABLE_ID_ERRORS:
+            conn.execute(
+                "UPDATE guests SET id_status = 'ready_for_upload', id_error = NULL, "
+                "id_retries = id_retries + 1 WHERE id = ?",
+                (guest["id"],),
+            )
+        elif cause == "foreign_id_rejected":
+            if guest["id_retries"] >= 1:
+                raise PreconditionFailed("retry_limit", "foreign ID already retried once")
+            conn.execute("UPDATE guests SET id_retries = id_retries + 1 WHERE id = ?", (guest["id"],))
+        else:
+            raise PreconditionFailed(cause, "a retry cannot fix this")
+        result = {"booking_id": booking_id, "cause": cause, "cleared": cause in CLEARABLE_ID_ERRORS}
+        return booking_id, result, None
+
+    return _apply(conn, "retry_id_upload", {"booking_id": booking_id}, call, change)
+
+
+def reconcile_payment(conn, hostel_id, booking_id, *, call: Call) -> Action:
+    def change():
+        _open_booking(conn, hostel_id, booking_id)
+        payment = get_payment_status(conn, hostel_id, booking_id)
+        if payment.gateway_status != "captured":
+            raise PreconditionFailed(f"payment_{payment.gateway_status}", "gateway has not captured it")
+        if payment.booking_status != "pending":
+            raise PreconditionFailed("nothing_to_reconcile", f"booking is {payment.booking_status}")
+        conn.execute("UPDATE bookings SET status = 'confirmed' WHERE id = ?", (booking_id,))
+        return booking_id, {"booking_id": booking_id, "status": "confirmed", "amount": payment.amount}, None
+
+    return _apply(conn, "reconcile_payment", {"booking_id": booking_id}, call, change)
+
+
+def approve_early_checkin(conn, hostel_id, booking_id, *, call: Call) -> Action:
+    def change():
+        booking = _editable_booking(conn, hostel_id, booking_id)
+        blocker = get_checkin_status(conn, hostel_id, booking_id).blocker
+        if blocker not in (None, "not_approved", "wrong_date"):
+            raise PreconditionFailed(blocker)
+        conn.execute(
+            "UPDATE bookings SET early_checkin_date = checkin_date, early_checkin_approved = 1 WHERE id = ?",
+            (booking_id,),
+        )
+        return booking_id, {"booking_id": booking_id, "date": booking["checkin_date"]}, None
+
+    return _apply(conn, "approve_early_checkin", {"booking_id": booking_id}, call, change)
+
+
+def find_undo_target(conn, hostel_id, staff_id, *, booking_id=None, action_id=None) -> Action | None:
+    """The named action, or this person's latest one that is still in effect. Never skips an entry."""
+    sql = [
+        "SELECT a.* FROM actions a JOIN bookings b ON b.id = a.booking_id "
+        "WHERE b.hostel_id = ? AND a.undone_at IS NULL AND a.tool != 'undo_last_action'"
+    ]
+    args = [hostel_id]
+    if action_id is not None:
+        sql.append("AND a.id = ?")
+        args.append(action_id)
+    else:
+        sql.append("AND a.staff_id = ?")
+        args.append(staff_id)
+    if booking_id is not None:
+        sql.append("AND a.booking_id = ?")
+        args.append(booking_id)
+    row = conn.execute(" ".join(sql) + " ORDER BY a.id DESC LIMIT 1", args).fetchone()
+    if row is None:
+        return None
+    row = db.decode(row)
+    return Action(row["id"], row["tool"], row["booking_id"], row["result"], row["undo"] is not None)
+
+
+def undo_last_action(conn, hostel_id, *, booking_id=None, action_id=None, call: Call) -> Action:
+    def change():
+        target = find_undo_target(conn, hostel_id, call.staff_id, booking_id=booking_id, action_id=action_id)
+        if target is None:
+            raise PreconditionFailed("nothing_to_undo")
+        if not target.reversible:
+            raise PreconditionFailed("not_reversible", target.tool)
+        row = conn.execute("SELECT undo FROM actions WHERE id = ?", (target.id,)).fetchone()
+        undo = db.decode(row)["undo"]
+        _editable_booking(conn, hostel_id, target.booking_id)
+        if target.tool == "move_bed":
+            if undo["to_bed"] not in _held_beds(conn, target.booking_id):
+                raise PreconditionFailed("bed_not_held", "the booking has moved again since")
+            _take_bed(conn, hostel_id, target.booking_id, undo["to_bed"], undo["from_bed"])
+        else:
+            conn.execute(
+                "UPDATE charges SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+                (call.now, undo["charge_id"]),
+            )
+        conn.execute("UPDATE actions SET undone_at = ? WHERE id = ?", (call.now, target.id))
+        result = {
+            "booking_id": target.booking_id,
+            "undone_action": target.id,
+            "undone_tool": target.tool,
+            "restored": undo,
+        }
+        return target.booking_id, result, None
+
+    args = {"booking_id": booking_id, "action_id": action_id}
+    return _apply(conn, "undo_last_action", args, call, change)
