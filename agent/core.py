@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import math
 import re
 import time
 from dataclasses import asdict, dataclass
@@ -96,6 +97,12 @@ def groq_llm(env, *, sdk=None, sleep=time.sleep):
                     raise LLMUnavailable("the model service cannot be reached") from error
                 sleep(2**outages)
                 outages += 1
+            except openai.NotFoundError as error:
+                model = env["LLM_MODEL"]
+                raise ConfigError(f"Groq does not know the model in LLM_MODEL ({model}). It may have been "
+                                  "retired: see console.groq.com/docs/models.") from error  # fmt: skip
+            except openai.PermissionDeniedError as error:
+                raise ConfigError("Groq refused GROQ_API_KEY for this request (403).") from error
             except openai.AuthenticationError as error:
                 raise ConfigError("Groq rejected GROQ_API_KEY. Check the key in .env.") from error
             except openai.BadRequestError as error:
@@ -133,12 +140,29 @@ def matches(value, schema) -> bool:
     return not isinstance(value, list) or all(matches(item, schema["items"]) for item in value)
 
 
+def _not_json(constant):
+    raise ValueError(f"{constant} is not JSON")
+
+
+def _storable(value) -> bool:
+    """Whether the database and the logs can hold it: sane numbers and valid text all the way down."""
+    if isinstance(value, dict):
+        return all(_storable(v) for pair in value.items() for v in pair)
+    if isinstance(value, list):
+        return all(map(_storable, value))
+    if isinstance(value, str):
+        return not any("\ud800" <= ch <= "\udfff" for ch in value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return not isinstance(value, int) or abs(value) <= tools.LARGEST_NUMBER
+
+
 def _parsed(content: str, schema: dict):
     try:
-        value = json.loads(content)
-    except json.JSONDecodeError:
+        value = json.loads(content, parse_constant=_not_json)
+        return value if _storable(value) and matches(value, schema) else None
+    except (ValueError, RecursionError):
         return None
-    return value if matches(value, schema) else None
 
 
 def understand(llm, system: str, user: str, schema: dict) -> dict:
@@ -462,11 +486,13 @@ class Agent:
             booking = self._tool(request_id, name, hostel, booking_id)
             charges = ", ".join(f"Rs {c.amount} {c.reason}" for c in booking.charges) or "-"
             cause = booking.id_error if wanted["intent"] == "id_upload_issue" else None
-            return say(language, "info.get_booking", booking=booking_id, status=booking.status,
+            return say(language, "info.get_booking", booking=booking_id,
+                       status=replies.why(language, booking.status),
                        charges=charges), cause, False  # fmt: skip
         if name == "get_payment_status":
             payment = self._tool(request_id, name, hostel, booking_id)
-            line = say(language, "info.get_payment_status", booking=booking_id, status=payment.booking_status,
+            line = say(language, "info.get_payment_status", booking=booking_id,
+                       status=replies.why(language, payment.booking_status),
                        why=replies.why(language, payment.gateway_status))  # fmt: skip
             return line, payment.gateway_status, False
         if name == "get_checkin_status":

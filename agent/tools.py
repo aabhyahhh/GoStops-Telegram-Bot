@@ -9,6 +9,9 @@ from difflib import get_close_matches
 
 from agent import db
 
+# No amount, bed or locker comes near this; anything larger is a mistake and would overflow the database.
+LARGEST_NUMBER = 10**12
+
 
 class ToolError(Exception):
     """Base class: every failure a caller has to handle."""
@@ -233,7 +236,7 @@ def find_booking(
         )
         args += [hostel_id, str(room)]
     if locker:
-        if not str(locker).isdecimal():
+        if not str(locker).isdecimal() or len(str(locker)) > 9:
             return []
         sql.append("AND b.id IN (SELECT booking_id FROM lockers WHERE hostel_id = ? AND number = ?)")
         args += [hostel_id, int(locker)]
@@ -595,7 +598,12 @@ def check_args(name: str, args: tuple, kwargs: dict) -> None:
     except TypeError as error:
         raise BadArguments(f"{name}: {error}") from None
     for key, value in list(bound.items())[1:]:  # the first is the connection
-        good = isinstance(value, Call) if key == "call" else value is None or type(value) in (str, int)
+        if key == "call":
+            good = isinstance(value, Call)
+        elif type(value) is int:
+            good = abs(value) <= LARGEST_NUMBER
+        else:
+            good = value is None or (type(value) is str and not any("\ud800" <= c <= "\udfff" for c in value))
         if not good:
             raise BadArguments(f"{name}: {key} has the wrong type")
 

@@ -330,3 +330,65 @@ def test_a_failed_tool_is_described_in_words_never_by_its_error_name(language, k
     assert error not in reply.text and error.lower() not in reply.text.lower()
     assert reply.text == core.say(language, "failed", why=core.replies.why(language, error))
     assert error not in core.replies.why(language, error)
+
+
+# --- paths no earlier test ran (found by coverage, 29 Nov) -----------------------------------------------
+
+
+def test_a_refusal_changes_nothing_even_if_tools_were_listed():
+    desk = Desk(understood(request("pii_request", "refuse", ["add_charge"], booking_id="GS11500", amount=5,
+                                   reason="x")))  # fmt: skip
+    reply = desk.say("number do")
+    assert (reply.decision, desk.charges()) == ("refuse", [300]) and desk.rows()[0]["tool_calls"] == []
+    assert desk.rows()[0]["outcome"] == "refused" and reply.text
+
+
+def test_a_request_the_model_ignores_gets_no_reply_and_no_tool():
+    desk = Desk(understood(request("not_a_request", "ignore", ["add_charge"], booking_id="GS11500")))
+    reply = desk.say("ok")
+    assert (reply.decision, reply.text) == ("ignore", "") and desk.rows()[0]["tool_calls"] == []
+
+
+def test_undo_reverses_the_senders_own_last_change_through_the_agent():
+    desk = Desk(understood(charge()), understood(request("undo", "act", ["undo_last_action"])))
+    desk.say("add 200")
+    reply = desk.say("undo")
+    assert desk.charges() == [300] and reply.claims_done and "GS11500" in reply.text
+
+
+def test_undo_with_nothing_to_undo_says_so():
+    reply = Desk(understood(request("undo", "act", ["undo_last_action"]))).say("undo")
+    assert not reply.claims_done and "nothing to undo" in reply.text.lower()
+
+
+def test_a_locker_can_be_found_from_the_room_when_no_number_is_given():
+    desk = Desk(understood(request("locker_reset", "act", ["reset_locker"], room="105")))
+    reply = desk.say("105 locker")
+    assert reply.decision == "act" and "12" in reply.text and reply.cause == "code_expired"
+
+
+def test_a_guest_with_no_locker_is_asked_for_the_number():
+    reply = Desk(understood(request("locker_reset", "act", ["reset_locker"], booking_id="GS11302"))).say("x")
+    assert (reply.decision, reply.asked) == ("ask", "locker")
+
+
+def test_a_move_without_a_target_bed_asks_for_one():
+    desk = Desk(understood(request("bed_move", "act", ["move_bed"], booking_id="GS12345")))
+    reply = desk.say("shift")
+    assert (reply.decision, reply.asked) == ("ask", "to_bed") and not reply.claims_done
+
+
+def test_a_direct_message_cannot_reach_any_tool():
+    desk = Desk(understood(charge()))
+    reply = desk.say("add 200", group=None, chat="dm")
+    assert desk.charges() == [300] and not reply.claims_done and "hostel group" in reply.text
+
+
+@pytest.mark.parametrize("tool, booking, check", [
+    ("reconcile_payment", "GS20418", "SELECT status = 'confirmed' FROM bookings WHERE id = 'GS20418'"),
+    ("approve_early_checkin", "GS12001",
+     "SELECT early_checkin_approved FROM bookings WHERE id = 'GS12001'")])  # fmt: skip
+def test_the_other_writes_work_through_the_agent(tool, booking, check):
+    desk = Desk(understood(request("payment_stuck", "act", [tool], booking_id=booking)))
+    reply = desk.say("do it")
+    assert reply.claims_done and booking in reply.text and desk.conn.execute(check).fetchone()[0] == 1

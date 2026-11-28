@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 
@@ -49,6 +50,9 @@ def main():
     parser.add_argument("a")
     parser.add_argument("b")
     args = parser.parse_args()
+    for folder in (args.a, args.b):
+        if not (Path(folder) / "meta.json").is_file():
+            sys.exit(f"no run at {folder}")
     out = compare(args.a, args.b)
     print(f"{'metric':34s} {Path(args.a).name:>9s} {Path(args.b).name:>9s}    delta")
     for name, (before, after, delta) in out["metrics"].items():

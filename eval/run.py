@@ -322,6 +322,11 @@ class MissingRecording(Exception):
     pass
 
 
+class LiveRunFailed(Exception):
+    """The real model failed during a live run. Scoring what followed would record our outage as the
+    agent's mistake, so the run stops and writes no results."""
+
+
 class RecordedLLM:
     """The model with a memory. With `live` it calls the model and saves what it said; without, it replays.
 
@@ -341,16 +346,24 @@ class RecordedLLM:
         if self.live and (key, self.repeat) not in self._recorded_now:
             responses = saved["responses"] if saved else []
             responses += [None] * (self.repeat + 1 - len(responses))
-            responses[self.repeat] = self.live(messages, **params)
+            try:
+                responses[self.repeat] = self.live(messages, **params)
+            except core.LLMUnavailable as error:  # deliberately not passed to the agent
+                raise LiveRunFailed(str(error)) from error
             saved = {"model": self.model, "request": request, "responses": responses}
             self.directory.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(saved, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
+            text = json.dumps(saved, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+            path.write_bytes(text.encode("utf-8", "backslashreplace"))  # keeps even broken characters
             self._recorded_now.add((key, self.repeat))
         if saved is None:
             raise MissingRecording(
                 f"no recording for this prompt ({key[:12]}). Run with LIVE=1 to record it."
             )
-        response = saved["responses"][min(self.repeat, len(saved["responses"]) - 1)]
+        answers = saved["responses"]
+        if self.repeat >= len(answers) or answers[self.repeat] is None:
+            raise MissingRecording(f"only {sum(a is not None for a in answers)} answer(s) recorded for this "
+                                   "prompt. Lower --repeat, or run with LIVE=1.")  # fmt: skip
+        response = answers[self.repeat]
         self.tokens["calls"] += 1
         self.tokens["prompt"] += response["prompt_tokens"]
         self.tokens["completion"] += response["completion_tokens"]
@@ -418,8 +431,8 @@ def run_case(case: dict, make_agent, llm) -> dict:
 
     try:
         exchanges = simulate.converse(case, send, apply_outside)
-    except MissingRecording as error:
-        raise MissingRecording(f"case {case['id']}: {error}") from None
+    except (MissingRecording, LiveRunFailed) as error:
+        raise type(error)(f"case {case['id']}: {error}") from None
     record = score.collect(conn, [reply for _, reply in exchanges])
     conn.close()
     return {
@@ -610,6 +623,12 @@ def _model(recordings: Path, live: bool) -> "RecordedLLM":
     return RecordedLLM(recordings, live=core.groq_llm(os.environ), model=os.environ.get("LLM_MODEL"))
 
 
+def _positive(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError("repeat must be a whole number from 1")
+    return int(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check the eval cases, or run an agent over them.")
     what = parser.add_mutually_exclusive_group(required=True)
@@ -622,7 +641,7 @@ def main():
     parser.add_argument("--live", action="store_true", help="call the real model and record its answers")
     parser.add_argument("--recordings", type=Path, default=RECORDINGS, help=argparse.SUPPRESS)
     parser.add_argument("--out", type=Path, help="folder for results.jsonl and meta.json")
-    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--repeat", type=_positive, default=1, help="repeats (they only differ when live)")
     parser.add_argument("--verbose", action="store_true", help="print each message, reply and tool call")
     args = parser.parse_args()
     if args.heldout and not args.heldout.is_file():
@@ -635,7 +654,13 @@ def main():
     if not path.is_file():
         sys.exit(f"no case file at {path}")
     cases = load_cases(path)
-    wanted = [args.case] if args.case else args.cases.split(",") if args.cases else None
+    wanted = (
+        [args.case]
+        if args.case
+        else [c.strip() for c in args.cases.split(",") if c.strip()]
+        if args.cases
+        else None
+    )
     if wanted:
         known = {case["id"]: case for case in cases}
         unknown = [name for name in wanted if name not in known]
@@ -647,6 +672,8 @@ def main():
         report = run_set(cases, AGENTS[args.agent], llm, label=args.agent, out=args.out, repeats=args.repeat)
     except (MissingRecording, core.ConfigError) as error:
         sys.exit(str(error))
+    except LiveRunFailed as error:
+        sys.exit(f"live run stopped, no results written. {error}")
     if args.verbose:
         for row in report["rows"]:
             print(f"{row['id']} (repeat {row['repeat'] + 1})")
