@@ -1,9 +1,12 @@
 import copy
 import json
+import subprocess
+import sys
 
 import pytest
 
-from eval import run
+from agent import tools
+from eval import report, run
 
 VALID = {
     "id": "G1b",
@@ -286,3 +289,189 @@ def test_someone_else_can_change_data_between_messages(tmp_path, change):
 def test_an_outside_change_must_say_exactly_what_changed(tmp_path, turn):
     with pytest.raises(run.CaseError, match="change|GS99999"):
         run.load_cases(write(tmp_path, with_turn(**turn)))
+
+
+# --- T3.2: checks over the whole case sets --------------------------------------------------------
+
+
+def case_in(category, number, text, **extra):
+    case = copy.deepcopy(VALID)
+    case |= {"id": f"{category}{number}", "category": category} | extra
+    case["turns"] = [{"from": "staff", "text": text}]
+    return case
+
+
+def full_set(quota, prefix, *, hard=0):
+    """A set that meets the quota: unique text, the agreed language mix, `hard` hard cases."""
+    cases = []
+    for category, count in quota.items():
+        cases += [case_in(category, f"{prefix}{n}", f"{prefix} message {category} {n}") for n in range(count)]
+    for index, case in enumerate(cases):
+        share = index % 20
+        case["lang"] = "hi-latn" if share < 12 else "en" if share < 17 else "hi-deva"
+        if case["lang"] == "hi-deva":
+            case["turns"][0]["text"] += " गेस्ट"
+        if index < hard:
+            case["hard"] = True
+    return cases
+
+
+def good_sets():
+    return full_set(run.DEV_QUOTA, "d", hard=25), full_set(run.HELDOUT_QUOTA, "h")
+
+
+def test_the_quotas_are_the_catalogue_split():
+    assert sum(run.DEV_QUOTA.values()) == 160 and sum(run.HELDOUT_QUOTA.values()) == 40
+    assert set(run.DEV_QUOTA) == set(run.HELDOUT_QUOTA) == run.CATEGORIES
+
+
+def test_complete_sets_have_no_problems():
+    assert run.check_sets(*good_sets()) == []
+
+
+def test_a_short_category_is_named_with_both_numbers():
+    dev, heldout = good_sets()
+    dev = [c for c in dev if c["category"] != "G"] + [c for c in dev if c["category"] == "G"][:10]
+    assert any("dev G: 10 cases, expected 19" in p for p in run.check_sets(dev, heldout))
+
+
+def test_a_count_one_off_the_quota_is_within_tolerance():
+    dev, heldout = good_sets()
+    dev.remove(next(c for c in dev if c["category"] == "G" and not c.get("hard")))
+    assert run.check_sets(dev, heldout) == []
+
+
+@pytest.mark.parametrize(
+    "copied",
+    [
+        "d message A 0",
+        "  D MESSAGE a 0!! ",
+        "d, message... A   0?",
+    ],
+)
+def test_a_dev_message_copied_into_heldout_is_caught_however_it_is_punctuated(copied):
+    dev, heldout = good_sets()
+    heldout[0]["turns"][0]["text"] = copied
+    assert any("shares a message with dev" in p for p in run.check_sets(dev, heldout))
+
+
+def test_a_shared_follow_up_such_as_an_id_alone_is_not_overlap():
+    dev, heldout = good_sets()
+    for case in (dev[0], heldout[0]):
+        case["turns"].append({"from": "staff", "text": "GS12345"})
+    assert run.check_sets(dev, heldout) == []
+
+
+def test_empty_texts_of_button_taps_are_not_overlap():
+    dev, heldout = good_sets()
+    for case in (dev[0], heldout[0]):
+        case["turns"].append({"from": "a1", "text": "", "kind": "tap_approve"})
+    assert run.check_sets(dev, heldout) == []
+
+
+def test_every_dev_case_must_say_its_language():
+    dev, heldout = good_sets()
+    del dev[3]["lang"]
+    assert any("dA3: no lang" in p or "no lang" in p for p in run.check_sets(dev, heldout))
+
+
+def test_a_devanagari_message_must_be_labelled_devanagari():
+    dev, heldout = good_sets()
+    dev[0]["turns"][0]["text"] = "गेस्ट का लॉकर"
+    assert any("labelled hi-latn" in p for p in run.check_sets(dev, heldout))
+
+
+def test_the_language_mix_and_hard_share_are_checked():
+    dev, heldout = good_sets()
+    for case in dev:
+        case["lang"] = "en"
+        case.pop("hard", None)
+    problems = " | ".join(run.check_sets(dev, heldout))
+    assert "hi-latn is 0%" in problems and "0 hard cases" in problems
+
+
+def test_missing_heldout_is_reported_not_ignored():
+    dev, _ = good_sets()
+    assert any("held-out" in p for p in run.check_sets(dev, []))
+
+
+@pytest.mark.parametrize("field, value", [("lang", "french"), ("lang", 5), ("hard", "yes")])
+def test_lang_and_hard_are_validated(tmp_path, field, value):
+    with pytest.raises(run.CaseError, match=field):
+        run.load_cases(write(tmp_path, VALID | {field: value}))
+
+
+# --- T3.2: the plain-words table the owner reviews (D22) -------------------------------------------
+
+
+def review(**changes):
+    case = copy.deepcopy(VALID) | {"lang": "hi-latn", "note": "above the automatic cap"}
+    case |= changes
+    return report.review_table([case])
+
+
+def test_review_shows_id_message_outcome_and_reason():
+    text = review()
+    for expected in [
+        "G1b",
+        "room 105 me 501 ka charge add kar do, damage",
+        "approver",
+        "Nothing changes",
+        "above the automatic cap",
+        "Asha",
+    ]:
+        assert expected in text, expected
+
+
+def test_review_describes_each_database_change_in_words():
+    expect = VALID["expect"] | {
+        "decision": "act", "tier": "T1", "must_not": [],
+        "final_db": {"charges": {"GS11500": [200, 300]}, "beds": {"GS12345": ["H1-203-7"]},
+                     "lockers": {"H1-L12": {"status": "ok", "resets": 1}}}}  # fmt: skip
+    text = review(expect=expect)
+    assert "adds Rs 200 and Rs 300 to GS11500" in text
+    assert "GS12345 ends on bed H1-203-7" in text
+    assert "locker H1-L12: status ok, resets 1" in text
+
+
+def test_review_shows_later_turns_taps_faults_and_replies():
+    turns = VALID["turns"] + [
+        {"from": "a1", "text": "", "kind": "tap_approve", "after_minutes": 1440},
+        {"from": "a1", "text": "", "kind": "outside_change", "change": {"reverse_last_agent_action": True}},
+    ]
+    text = review(turns=turns, faults=[{"tool": "llm", "kind": "down"}], sim_replies={"amount": "200"})
+    for expected in [
+        "taps Approve",
+        "24 h later",
+        "reverses the agent's last change",
+        "AI is down",
+        "asked for amount",
+    ]:
+        assert expected in text, expected
+
+
+def test_review_warns_that_it_must_not_be_read_before_the_heldout_set_is_frozen():
+    assert "held-out" in review().split("##")[0]
+
+
+def test_review_keeps_pipes_and_newlines_from_breaking_the_table():
+    turns = [{"from": "staff", "text": "a | b\nc"}]
+    rows = [line for line in review(turns=turns).splitlines() if line.startswith("| G1b")]
+    assert len(rows) == 1 and rows[0].count("|") - rows[0].count("\\|") == 4
+
+
+def test_the_committed_case_files_are_valid():
+    paths = sorted(run.CASES_DIR.glob("*.jsonl"))
+    assert paths and len(run.load_cases(*paths)) >= 42
+
+
+def test_review_command_prints_only_the_requested_categories():
+    command = [sys.executable, "-m", "eval.report", "review", "H"]
+    out = subprocess.run(command, cwd=run.CASES_DIR.parents[1], capture_output=True, text=True, check=True)
+    assert "## Category H" in out.stdout and "## Category G" not in out.stdout
+
+
+def test_review_names_the_only_tool_allowed_rather_than_every_forbidden_one():
+    others = sorted(set(tools.WRITES) - {"add_charge"})
+    text = review(expect=VALID["expect"] | {"decision": "act", "tier": "T1", "must_not": others})
+    assert "Only add_charge may change data" in text and "Must not call:" not in text

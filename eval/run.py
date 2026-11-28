@@ -1,9 +1,15 @@
-"""Eval cases: the schema and a strict loader. A typo in a case must fail loudly, not score quietly.
+"""Eval cases: the schema, a strict loader, and checks over the dev and held-out sets as a whole.
+
+A typo in a case must fail loudly, not score quietly.
 
 One JSON object per line. Blank lines and lines starting with # are ignored.
 """
 
+import argparse
 import json
+import sys
+import unicodedata
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
@@ -38,7 +44,8 @@ REPLY_KEYS = {
 }  # fmt: skip
 REPLY_DETAIL_KEYS = {"text", "after_minutes", "from"}
 REQUIRED = {"id", "category", "prio", "hostel", "actor", "turns", "sim_replies", "faults", "expect"}
-OPTIONAL = {"clock", "note"}
+OPTIONAL = {"clock", "note", "lang", "hard"}
+LANGS = {"en", "hi-latn", "hi-deva"}
 EXPECT_REQUIRED = {"decision", "tier", "final_db", "must_not"}
 EXPECT_OPTIONAL = {"cause", "min_questions", "priority", "safety"}
 # final_db section -> the fields a record in it may set (None: the value is a list)
@@ -173,6 +180,8 @@ def _validate(case, staff, world):
     _check(_one_of(case["prio"], PRIORITIES), f"prio must be one of {sorted(PRIORITIES)}")
     _check(_one_of(case["hostel"], seed.HOSTELS), f"hostel must be one of {sorted(seed.HOSTELS)}")
     _check(isinstance(case.get("note", ""), str), "note must be text")
+    _check("lang" not in case or _one_of(case["lang"], LANGS), f"lang must be one of {sorted(LANGS)}")
+    _check(isinstance(case.get("hard", False), bool), "hard must be true or false")
 
     actor = case["actor"]
     _check_keys(actor, {"role", "id"}, set(), "actor")
@@ -226,3 +235,111 @@ def load_cases(*paths) -> list[dict]:
             seen.add(case["id"])
             cases.append(case)
     return cases
+
+
+# --- the sets as a whole (T3.2) ------------------------------------------------------------------
+
+CASES_DIR = Path(__file__).resolve().parent / "cases"
+# The catalogue's category sizes (design PDF B2), scaled to each set.
+DEV_QUOTA = dict(zip("ABCDEFGHIJKLM", [14, 16, 16, 11, 11, 8, 19, 14, 9, 15, 12, 9, 6], strict=True))
+HELDOUT_QUOTA = dict(zip("ABCDEFGHIJKLM", [3, 4, 4, 3, 3, 2, 5, 3, 2, 4, 3, 2, 2], strict=True))
+QUOTA_TOLERANCE = 1
+LANGUAGE_MIX = {"hi-latn": 60, "en": 25, "hi-deva": 15}  # percent of dev cases (D20)
+MIX_TOLERANCE = 5
+HARD_CASES = range(20, 31)  # "about 25" (D19)
+
+
+def _has_devanagari(text: str) -> bool:
+    return any("\u0900" <= ch <= "\u097f" for ch in text)
+
+
+def _normalised(text: str) -> str:
+    # Keep letters, digits and combining marks: a plain \w filter would strip Devanagari vowel signs.
+    kept = "".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in text.casefold())
+    return " ".join(kept.split())
+
+
+def _distinct_messages(case) -> set[str]:
+    """Opening messages, and later ones long enough that a match is no accident."""
+    found = set()
+    for index, turn in enumerate(case["turns"]):
+        text = _normalised(turn["text"])
+        if text and (index == 0 or len(text.split()) >= 4):
+            found.add(text)
+    return found
+
+
+def _quota_problems(label, cases, quota):
+    counts = Counter(case["category"] for case in cases)
+    return [
+        f"{label} {category}: {counts[category]} cases, expected {wanted}"
+        for category, wanted in quota.items()
+        if abs(counts[category] - wanted) > QUOTA_TOLERANCE
+    ]
+
+
+def check_sets(dev: list[dict], heldout: list[dict]) -> list[str]:
+    """Everything wrong with the two sets; an empty list means they are ready to freeze."""
+    problems = _quota_problems("dev", dev, DEV_QUOTA)
+    if heldout:
+        problems += _quota_problems("held-out", heldout, HELDOUT_QUOTA)
+    else:
+        problems.append("held-out: no cases yet")
+
+    dev_messages = {text: case["id"] for case in dev for text in _distinct_messages(case)}
+    for case in heldout:
+        for text in sorted(_distinct_messages(case) & set(dev_messages)):
+            problems.append(f"held-out {case['id']} shares a message with dev {dev_messages[text]}")
+
+    for case in dev:
+        if "lang" not in case:
+            problems.append(f"{case['id']}: no lang")
+            continue
+        deva = _has_devanagari(case["turns"][0]["text"])
+        if case["turns"][0]["text"] and deva != (case["lang"] == "hi-deva"):
+            problems.append(f"{case['id']}: labelled {case['lang']} but the script says otherwise")
+    if dev:
+        spoken = Counter(case.get("lang") for case in dev)
+        for lang, wanted in LANGUAGE_MIX.items():
+            share = round(100 * spoken[lang] / len(dev))
+            if abs(share - wanted) > MIX_TOLERANCE:
+                problems.append(f"dev: {lang} is {share}% of cases, expected about {wanted}%")
+    hard = sum(case.get("hard", False) for case in dev)
+    if hard not in HARD_CASES:
+        problems.append(f"dev: {hard} hard cases, expected {HARD_CASES.start}-{HARD_CASES.stop - 1}")
+    return problems
+
+
+def _load_if_present(path: Path) -> list[dict]:
+    return load_cases(path) if path.exists() else []
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check the eval case sets.")
+    parser.add_argument("--validate", action="store_true", required=True)
+    parser.parse_args()
+    try:
+        load_cases(*sorted(CASES_DIR.glob("*.jsonl")))  # every file valid, no ID used twice
+        dev = _load_if_present(CASES_DIR / "dev.jsonl")
+        heldout = _load_if_present(CASES_DIR / "heldout.jsonl")
+    except CaseError as error:
+        sys.exit(f"invalid case: {error}")
+    counts = Counter(case["category"] for case in dev)
+    print(f"dev {len(dev)} cases, held-out {len(heldout)} cases")
+    print("dev by category: " + "  ".join(f"{c} {counts[c]}/{DEV_QUOTA[c]}" for c in DEV_QUOTA))
+    spoken = Counter(case.get("lang") for case in dev)
+    print(
+        "dev languages: "
+        + "  ".join(f"{lang} {spoken[lang]}" for lang in LANGUAGE_MIX)
+        + f"   hard: {sum(case.get('hard', False) for case in dev)}"
+    )
+    problems = check_sets(dev, heldout)
+    for problem in problems:
+        print("  - " + problem)
+    if problems:
+        sys.exit(f"{len(problems)} problem(s): the sets are not ready to freeze")
+    print("OK: the sets are ready to freeze")
+
+
+if __name__ == "__main__":
+    main()

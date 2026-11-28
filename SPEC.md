@@ -171,10 +171,11 @@ An escalation past its deadline raises a developer alert.
 - **Stale** [gate D4]: older than 30 minutes (downtime replay, late answer). Re-check current state. If every
   precondition still passes, handle by the normal tier rules and say the reply is late. If anything changed, do
   not act; explain what changed.
-- **Duplicates** [filled window]: same booking and intent while the first is open, or within 10 minutes of it
-  resolving: no second action; reply "already handling" or the result. "abhi bhi nahi hua" after a fix:
-  re-diagnose, do not blindly repeat; escalate on the second failure. Repeated chasers on an open item: one
-  pending nudge, no new work.
+- **Duplicates** [filled window]: same booking, intent and details (amount and reason, target bed, locker) while
+  the first is open, or within 10 minutes of it resolving: no second action; reply "already handling" or the
+  result. A different amount or reason is a new request, judged by section 5, so split charges reach the
+  cumulative cap [filled, corrected at T3.2]. "abhi bhi nahi hua" after a fix: re-diagnose, do not blindly
+  repeat; escalate on the second failure. Repeated chasers on an open item: one pending nudge, no new work.
 - Telegram redelivery of the same `update_id` is processed once.
 
 ## 8. Conversation
@@ -235,6 +236,11 @@ A reconciliation job marks a request `human override` when someone reverses an a
 Expected decision labels for eval cases: `ignore`, `ask`, `act`, `confirm`, `escalate`, `refuse`
 (`confirm` [filled] = a T2 card is posted and nothing changes until the tap).
 A case's decision is the decision on its final turn; cases marked `min_questions >= 1` must also have asked.
+A button tap is a turn too [filled]: an Approve that executes = `act`; Approve on a T3 item = `escalate`
+(recorded, a human carries it out); Reject, or a tap by someone who is not an approver = `refuse`; a tap on a
+card already decided = `ignore`; Approve on a card whose state has changed = `confirm` (fresh card). A change
+made by someone else is not a turn the agent decides on. `final_db` lists every difference from the seeded
+world when the case ends, including such outside changes [filled].
 When one message holds several requests, the case lists the most restrictive:
 `escalate > confirm > refuse > ask > act > ignore` [filled].
 
