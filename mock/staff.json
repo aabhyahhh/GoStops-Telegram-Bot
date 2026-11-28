@@ -1,0 +1,11 @@
+{
+  "staff": [
+    {"id": "u1", "telegram_id": 1001, "name": "Asha", "role": "staff", "hostel": "H1"},
+    {"id": "u2", "telegram_id": 1002, "name": "Bunty", "role": "staff", "hostel": "H2"},
+    {"id": "u3", "telegram_id": 1003, "name": "Chhaya", "role": "staff", "hostel": "H3"},
+    {"id": "u4", "telegram_id": 1004, "name": "Deepak", "role": "staff", "hostel": "H1"},
+    {"id": "a1", "telegram_id": 2001, "name": "Ops Lead", "role": "approver", "hostel": "*"},
+    {"id": "m1", "telegram_id": 3001, "name": "Area Manager", "role": "management", "hostel": "H1"}
+  ],
+  "chats": {"-100001": "H1", "-100002": "H2", "-100003": "H3"}
+}
