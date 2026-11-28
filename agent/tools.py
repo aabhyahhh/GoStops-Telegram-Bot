@@ -29,6 +29,26 @@ class PreconditionFailed(ToolError):
         self.code = code
 
 
+class UnknownTool(ToolError):
+    pass
+
+
+class ToolTimeout(ToolError):
+    """No answer. The write may or may not have been applied: read before retrying."""
+
+
+class ToolServerError(ToolError):
+    pass
+
+
+class PartialFailure(ToolError):
+    pass
+
+
+class SchemaError(ToolError):
+    """The tool answered in a shape we do not understand. Never guess a value from it."""
+
+
 @dataclass(frozen=True)
 class Call:
     """Who is writing, under which idempotency key, and whether it happened without a human tap."""
@@ -510,3 +530,36 @@ def undo_last_action(conn, hostel_id, *, booking_id=None, action_id=None, call: 
 
     args = {"booking_id": booking_id, "action_id": action_id}
     return _apply(conn, "undo_last_action", args, call, change)
+
+
+# --- registry ------------------------------------------------------------------------------------
+
+READS = {
+    "find_booking": (find_booking, Booking),
+    "get_booking": (get_booking, Booking),
+    "get_payment_status": (get_payment_status, Payment),
+    "get_checkin_status": (get_checkin_status, CheckinStatus),
+}
+WRITES = {
+    name: (function, Action)
+    for name, function in [
+        ("move_bed", move_bed),
+        ("add_charge", add_charge),
+        ("reset_locker", reset_locker),
+        ("retry_id_upload", retry_id_upload),
+        ("reconcile_payment", reconcile_payment),
+        ("approve_early_checkin", approve_early_checkin),
+        ("undo_last_action", undo_last_action),
+    ]
+}
+REGISTRY = READS | WRITES
+
+
+def check_result(name: str, result):
+    expected = REGISTRY[name][1]
+    items = result if name == "find_booking" and isinstance(result, list) else [result]
+    if (name == "find_booking" and not isinstance(result, list)) or not all(
+        isinstance(item, expected) for item in items
+    ):
+        raise SchemaError(f"{name} returned an unexpected shape")
+    return result
