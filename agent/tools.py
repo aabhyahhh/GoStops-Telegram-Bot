@@ -3,6 +3,7 @@
 Every view that leaves this module carries masked personal data only.
 """
 
+import inspect
 from dataclasses import dataclass
 from difflib import get_close_matches
 
@@ -31,6 +32,10 @@ class PreconditionFailed(ToolError):
 
 class UnknownTool(ToolError):
     pass
+
+
+class BadArguments(ToolError):
+    """A missing, invented or wrongly typed argument. Nothing was run."""
 
 
 class ToolTimeout(ToolError):
@@ -226,11 +231,13 @@ def find_booking(
         )
         args += [hostel_id, str(room)]
     if locker:
+        if not str(locker).isdecimal():
+            return []
         sql.append("AND b.id IN (SELECT booking_id FROM lockers WHERE hostel_id = ? AND number = ?)")
         args += [hostel_id, int(locker)]
     rows = conn.execute(" ".join(sql) + " ORDER BY b.id", args).fetchall()
     if name:
-        rows = [r for r in rows if _name_matches(name, r["name"])]
+        rows = [r for r in rows if _name_matches(str(name), r["name"])]
     if (room or name) and not (booking_id or locker):
         rows = [r for r in rows if r["status"] not in db.CLOSED_STATUSES] or rows
     return [get_booking(conn, hostel_id, r["id"]) for r in rows]
@@ -468,7 +475,9 @@ def approve_early_checkin(conn, hostel_id, booking_id, *, call: Call) -> Action:
     def change():
         booking = _editable_booking(conn, hostel_id, booking_id)
         blocker = get_checkin_status(conn, hostel_id, booking_id).blocker
-        if blocker not in (None, "not_approved", "wrong_date"):
+        if blocker is None:
+            raise PreconditionFailed("already_approved", booking_id)
+        if blocker not in ("not_approved", "wrong_date"):
             raise PreconditionFailed(blocker)
         conn.execute(
             "UPDATE bookings SET early_checkin_date = checkin_date, early_checkin_approved = 1 WHERE id = ?",
@@ -555,6 +564,18 @@ WRITES = {
     ]
 }
 REGISTRY = READS | WRITES
+
+
+def check_args(name: str, args: tuple, kwargs: dict) -> None:
+    """Tool arguments are proposed by a model: only the declared names, only text or whole numbers."""
+    try:
+        bound = inspect.signature(REGISTRY[name][0]).bind(None, *args, **kwargs).arguments
+    except TypeError as error:
+        raise BadArguments(f"{name}: {error}") from None
+    for key, value in list(bound.items())[1:]:  # the first is the connection
+        good = isinstance(value, Call) if key == "call" else value is None or type(value) in (str, int)
+        if not good:
+            raise BadArguments(f"{name}: {key} has the wrong type")
 
 
 def check_result(name: str, result):

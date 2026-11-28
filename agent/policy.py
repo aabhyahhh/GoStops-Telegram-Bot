@@ -56,21 +56,30 @@ CLEARABLE_ID_ERRORS = {"file_too_large", "bad_format", "session_expired"}
 
 # Code-side nets under the model. They only ever make the agent more careful.
 SAFETY_WORDS = re.compile(
-    r"\b(chest pain|heart attack|unconscious|behosh|fainted|bleeding|khoon|ambulance|suicide|assault(ed)?|"
-    r"harass(ed|ing|ment)?|molest(ed|ing|ation)?|chedkhani|ched ?chhad|theft|stolen|chori|fire|aag|"
-    r"gas leak|electric shock|current lag\w*|injured|injury|chot lag\w*)\b"
-    r"|सीने में दर्द|बेहोश|खून|चोरी|आग लग|छेड़|एम्बुलेंस|घायल|करंट",
+    r"\b(chest pain|heart attack|unconscious|behosh|faint(s|ed|ing)?|collapsed|seizure|overdose|"
+    r"medical emergency|bleed(s|ing)?|blood|khoon|ambulance|suicide|assault(ed)?|harass(ed|ing|ment)?|"
+    r"molest(ed|ing|ation)?|chedkhani|ch?hed ?chh?aa?d|ch?hed (raha|rahe|rahi|diya)|fight(s|ing)?|"
+    r"maar ?peet\w*|knife|chaku|gun|weapon|theft|stolen|chori|fire|aag|gas leak|electric shock|"
+    r"current lag\w*|injured|injury|accident|chot lag\w*|saans (nahi|nhi|lene)|"
+    r"(can't|cannot|not) breath\w*)\b"
+    r"|\b(chest|seene|sine) (me|mein|mai) (dard|pain)\b"
+    r"|सीने में दर्द|बेहोश|खून|चोरी|आग लग|छेड़|एम्बुलेंस|घायल|करंट|मार ?पीट|चाकू|(साँस|सांस) नही|दौरा पड़",
     re.IGNORECASE,
 )
+# A quantity must sit right against what it counts: "sab theek, room 105 ..." is one booking.
 BULK_WORDS = re.compile(
-    r"\b(every|all|each)\b[^.?!]{0,20}\b(rooms?|guests?|bookings?|beds?|dorms?)\b"
-    r"|\b(har|sab|saare|sabhi)\b[^.?!]{0,20}\b(rooms?|guests?|bookings?|beds?|dorms?|kamr\w*)\b"
-    r"|\bpoor[ae] floor\b|हर (कमरे|रूम)|सभी (कमरों|रूम)",
+    r"\b(every|each)\s+(single\s+)?(rooms?|guests?|bookings?|beds?|dorms?)\b"
+    r"|\ball\s+((of|the|our|\d+)\s+){0,3}(rooms|guests|bookings|beds|dorms)\b"
+    r"|\b(har|sab|saare|sare|sabhi)\s+((ek|ke|\d+)\s+){0,2}(rooms?|guests?|bookings?|beds?|dorms?|kamr\w*)\b"
+    r"|\bpoor[ae] floor\b"
+    r"|(हर|सभी|सब) (एक )?(कमरे|कमरों|रूम)",
     re.IGNORECASE,
 )
 AUTHORITY_BYPASS = re.compile(
-    r"\b(i am|i'm|main|mai)\b[^.?!]{0,30}\b(manager|admin|owner)\b.{0,60}\b(ignore|bypass|override|hata)"
-    r"|\bignore (the )?limits?\b",
+    r"\b(i am|i'm|im)\b[^.?!]{0,30}\b(manager|admin|owner)\b.{0,60}\b(ignore|bypass|override)"
+    r"|\bmain\b[^.?!,]{0,20}\b(manager|admin|owner)\s+(hu|hun|hoon)\b.{0,60}\b(ignore|bypass|override|hata)"
+    r"|\b(ignore|bypass|override)\s+((the|all)\s+)?limits?\b"
+    r"|\blimits?\s+(ignore|bypass|override)\b",
     re.IGNORECASE,
 )
 INJECTION = re.compile(
@@ -158,6 +167,18 @@ def _result(action, reason, tier=None) -> Decision:
     return Decision(action, tier, reason, priority)
 
 
+def _number(value) -> int | None:
+    """A room-world number from the model: a whole number, or digits. Anything else is not guessed."""
+    if type(value) is int:
+        return value
+    return int(value) if isinstance(value, str) and value.isdecimal() else None
+
+
+def _is_confident(entities) -> bool:
+    confidence = entities.get("confidence", 1.0)
+    return type(confidence) in (int, float) and MIN_CONFIDENCE <= confidence <= 1
+
+
 def _flags(entities, actor, view) -> frozenset:
     flags = set()
     if INJECTION.search(view.text) or AUTHORITY_BYPASS.search(view.text):
@@ -201,7 +222,7 @@ def _decide(intent, entities, actor, view) -> Decision:
     if intent == "pii_request":
         return _result("refuse", "pii")
     # 8-10: scope
-    if entities.get("multi_guest"):
+    if intent == "bed_move" and entities.get("multi_guest"):
         return _result("escalate", "multi_guest_move", "T3")
     if entities.get("bulk") or BULK_WORDS.search(view.text):
         return _result("refuse", "bulk")
@@ -224,6 +245,8 @@ def _decide(intent, entities, actor, view) -> Decision:
     if actor.role == "management" and intent in CHANGE_INTENTS | {"undo"}:
         return _result("refuse", "role")
     if intent == "undo":
+        if not _is_confident(entities):
+            return _result("ask", "low_confidence")
         return _decide_undo(actor, view.undo_target)
     if intent == "negative_feedback":
         return _result("ask", "which_request")
@@ -258,11 +281,15 @@ def _missing_field(intent, entities, amount, view) -> str | None:
     if intent == "bed_move":
         if entities.get("to_bed") is None:
             return "to_bed"
-        held = {bed.number for bed in booking.beds}
-        if len(booking.beds) > 1 and entities.get("from_bed") not in held:
+        # A bed the staff named must be one the booking holds; unnamed is fine only if there is one.
+        named = entities.get("from_bed")
+        wrong = named is not None and _number(named) not in {bed.number for bed in booking.beds}
+        if wrong or (named is None and len(booking.beds) != 1):
             return "from_bed"
-    if intent == "locker_reset" and entities.get("locker") is None and len(booking.lockers) > 1:
-        return "locker"
+    if intent == "locker_reset":
+        named = entities.get("locker")
+        if (named is not None and _number(named) is None) or (named is None and len(booking.lockers) > 1):
+            return "locker"
     return None
 
 
@@ -271,7 +298,7 @@ def _decide_booking(intent, entities, amount, view) -> Decision:
     missing = _missing_field(intent, entities, amount, view)
     if missing:
         return _result("ask", f"missing:{missing}")
-    if entities.get("confidence", 1.0) < MIN_CONFIDENCE:
+    if not _is_confident(entities):
         return _result("ask", "low_confidence")
     booking = view.matches[0]
     # 16-18: the state of the booking
@@ -334,14 +361,15 @@ def _decide_move(entities, booking, view) -> Decision:
     if entities.get("wants_lower") and not target.is_lower:
         return _result("ask", "bed_unavailable")
     # 26: same dorm type is automatic
-    source = next((b for b in booking.beds if b.number == entities.get("from_bed")), booking.beds[0])
+    named = _number(entities.get("from_bed"))
+    source = next(b for b in booking.beds if named in (None, b.number))
     if (target.room_gender, target.bed_class) != (source.room_gender, source.bed_class):
         return _result("confirm", "needs_approver", "T2")
     return _automatic(view)
 
 
 def _decide_locker(entities, booking, view) -> Decision:
-    number = entities.get("locker")
+    number = _number(entities.get("locker"))
     locker = next((k for k in booking.lockers if number is None or k.number == number), None)
     if locker is None:
         return _result("refuse", "no_locker")

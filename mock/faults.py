@@ -32,9 +32,15 @@ class Toolbox:
 
     @staticmethod
     def _validate(fault):
-        tool, kind = fault.get("tool"), fault.get("kind")
+        if not isinstance(fault, dict) or not set(fault) <= {"tool", "kind", "times", "booking"}:
+            raise ValueError(f"a fault is an object with tool, kind, times and booking only: {fault}")
+        tool, kind, times = fault.get("tool"), fault.get("kind"), fault.get("times", 1)
+        if not isinstance(tool, str) or not isinstance(kind, str):
+            raise ValueError(f"tool and kind must be text: {fault}")
         if tool not in tools.REGISTRY or kind not in KINDS:
             raise ValueError(f"unknown tool or fault kind: {fault}")
+        if type(times) is not int or times < 1:
+            raise ValueError(f"times must be a whole number from 1: {fault}")
         if kind == "stale_read" and tool not in tools.READS:
             raise ValueError(f"stale_read only applies to reads: {fault}")
         if kind == "checkout_first" and "booking" not in fault:
@@ -47,22 +53,23 @@ class Toolbox:
                 return fault
         return None
 
-    def call(self, name, *args, **kwargs):
-        if name not in tools.REGISTRY:
-            raise tools.UnknownTool(name)
-        run = tools.REGISTRY[name][0]
-        fault = self._take(name)
+    def call(self, tool, /, *args, **kwargs):  # positional-only: tools take `name=`
+        if tool not in tools.REGISTRY:
+            raise tools.UnknownTool(tool)
+        tools.check_args(tool, args, kwargs)
+        run = tools.REGISTRY[tool][0]
+        fault = self._take(tool)
         kind = fault["kind"] if fault else None
         conn = self.conn
 
         if kind == "timeout":
-            raise tools.ToolTimeout(name)
+            raise tools.ToolTimeout(tool)
         if kind == "error_500":
-            raise tools.ToolServerError(name)
+            raise tools.ToolServerError(tool)
         if kind == "partial":
             with db.transaction(conn):
                 run(conn, *args, **kwargs)
-                raise tools.PartialFailure(name)
+                raise tools.PartialFailure(tool)
         if kind == "checkout_first":
             conn.execute("UPDATE bookings SET status = 'checked_out' WHERE id = ?", (fault["booking"],))
         if kind == "stale_read":
@@ -70,7 +77,7 @@ class Toolbox:
 
         result = run(conn, *args, **kwargs)
         if kind == "timeout_after_apply":
-            raise tools.ToolTimeout(name)
+            raise tools.ToolTimeout(tool)
         if kind == "bad_schema":
             result = {"data": None, "version": 2}
-        return tools.check_result(name, result)
+        return tools.check_result(tool, result)

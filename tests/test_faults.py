@@ -168,3 +168,59 @@ def test_a_misspelt_or_impossible_fault_fails_loudly(fault):
 def test_unknown_tool_name_is_a_tool_error_not_a_crash():
     with pytest.raises(tools.ToolError):
         faults.Toolbox(world()).call("issue_voucher", "H1")
+
+
+# --- arguments proposed by a model are untrusted ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name, args, kwargs",
+    [
+        ("get_booking", ("H1", {}), {}),
+        ("get_payment_status", ("H1", ["GS12345"]), {}),
+        ("reset_locker", ("H1", True), {}),
+        ("find_booking", ("H1",), {"locker": 12.7}),
+        ("move_bed", ("H1", "GS12345"), {}),
+        ("add_charge", ("H1", "GS11500", 100, "x"), {"waive": True}),
+        ("add_charge", ("H1", "GS11500", {"amount": 100}, "x"), {}),
+        ("undo_last_action", ("H1",), {"action_id": []}),
+    ],
+)
+def test_bad_arguments_raise_a_typed_error_and_change_nothing(name, args, kwargs):
+    conn = world()
+    before = snapshot(conn)
+    if name in tools.WRITES:
+        kwargs = kwargs | {"call": call()}
+    with pytest.raises(tools.BadArguments):
+        faults.Toolbox(conn).call(name, *args, **kwargs)
+    assert snapshot(conn) == before
+
+
+def test_a_write_without_its_call_record_is_rejected():
+    with pytest.raises(tools.BadArguments):
+        faults.Toolbox(world()).call("reset_locker", "H1", 12)
+
+
+@pytest.mark.parametrize("search", [{"locker": "Rahul"}, {"name": 5}, {"room": 99999}])
+def test_a_nonsense_search_finds_nothing(search):
+    assert faults.Toolbox(world()).call("find_booking", "H1", **search) == []
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"tool": "move_bed", "kind": "timeout", "times": 0},
+        {"tool": "move_bed", "kind": "timeout", "times": "2"},
+        {"tool": "move_bed", "kind": "timeout", "tmes": 2},
+        "timeout",
+        {"tool": ["move_bed"], "kind": "timeout"},
+    ],
+)
+def test_a_malformed_fault_is_rejected(fault):
+    with pytest.raises(ValueError):
+        faults.Toolbox(world(), [fault])
+
+
+def test_searching_by_guest_name_works_through_the_toolbox():
+    found = faults.Toolbox(world()).call("find_booking", "H1", name="Rahul")
+    assert sorted(b.id for b in found) == ["GS11301", "GS11302", "GS11303"]

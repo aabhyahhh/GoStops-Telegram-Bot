@@ -383,6 +383,15 @@ def test_no_write_reaches_another_hostels_booking(conn, write):
     assert snapshot(conn) == before
 
 
+def test_an_early_checkin_that_is_already_approved_is_not_written_again(conn):
+    tools.approve_early_checkin(conn, "H1", "GS12001", call=call("k1", "a1"))
+    before = snapshot(conn)
+    with pytest.raises(tools.PreconditionFailed) as failure:
+        tools.approve_early_checkin(conn, "H1", "GS12001", call=call("k2", "a1"))
+    assert failure.value.code == "already_approved"
+    assert snapshot(conn) == before
+
+
 # --- idempotency -------------------------------------------------------------------------------
 
 REPEATABLE = {

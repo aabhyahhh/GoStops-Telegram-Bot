@@ -152,3 +152,65 @@ def test_duplicate_ids_are_rejected_within_and_across_files(tmp_path):
     first, second = write(tmp_path, VALID, name="a.jsonl"), write(tmp_path, VALID, name="b.jsonl")
     with pytest.raises(run.CaseError, match="duplicate id G1b"):
         run.load_cases(first, second)
+
+
+# --- found by the 28 Nov re-verification --------------------------------------------------------
+
+EVERY_FIELD = VALID | {
+    "sim_replies": {"amount": {"text": "200", "after_minutes": 45, "from": "u4"}},
+    "faults": [{"tool": "add_charge", "kind": "timeout"}],
+    "expect": VALID["expect"] | {"cause": "wrong_date", "min_questions": 1, "priority": "P2"},
+    "clock": "2026-12-02T00:05:00+05:30",
+}
+JUNK = [None, 5, -1, 1.5, True, "", "junk", [], [1], ["x"], {}, {"a": 1}]
+
+
+def paths(node, prefix=()):
+    yield prefix
+    children = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
+    for key, value in children:
+        yield from paths(value, (*prefix, key))
+
+
+def test_junk_in_any_field_never_crashes_the_loader(tmp_path):
+    crashes = []
+    for path in paths(EVERY_FIELD):
+        for junk in JUNK:
+            case = copy.deepcopy(EVERY_FIELD)
+            if path:
+                set_in(*path)(junk)(case)
+            else:
+                case = junk
+            try:
+                run.load_cases(write(tmp_path, case))
+            except run.CaseError:
+                pass
+            except Exception as error:  # the point of this test: nothing else may escape
+                crashes.append((path, junk, type(error).__name__))
+    assert crashes == []
+
+
+@pytest.mark.parametrize(
+    "path, junk",
+    [
+        (("id",), ""),
+        (("id",), 5),
+        (("turns", 0, "text"), None),
+        (("faults",), {}),
+        (("faults",), ""),
+        (("expect", "must_not"), ""),
+        (("expect", "must_not"), {}),
+        (("expect", "min_questions"), -1),
+        (("sim_replies", "amount", "text"), 200),
+        (("sim_replies", "amount", "after_minutes"), "45"),
+        (("turns", 0, "after_minutes"), -5),
+        (("turns", 0, "duplicate"), "yes"),
+        (("expect", "safety"), "yes"),
+        (("note",), 5),
+    ],
+)
+def test_wrongly_typed_values_are_rejected(tmp_path, path, junk):
+    case = copy.deepcopy(EVERY_FIELD)
+    set_in(*path)(junk)(case)
+    with pytest.raises(run.CaseError):
+        run.load_cases(write(tmp_path, case))
