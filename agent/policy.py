@@ -23,7 +23,7 @@ REASONS = frozenset({
     "ok", "chat_not_allowed", "from_bot", "direct_message", "safety", "not_a_request", "unknown_user",
     "wrong_group", "policy_change", "pii", "multi_guest_move", "bulk", "other_hostel", "money_or_authority",
     "maintenance", "complaint", "role", "negative_feedback", "approval_question", "unclear",
-    "missing:booking", "missing:reason",
+    "missing:booking", "missing:reason", "service_request", "lost_property",
     "missing:amount", "missing:to_bed", "missing:from_bed", "missing:locker", "low_confidence", "guest_hold",
     "booking_closed", "not_checked_in", "ota_locked", "gender_dorm", "confirm_amount", "above_cap",
     "cumulative_cap", "needs_approver", "bed_unavailable", "rate_limit", "checkin_blocked", "nothing_to_do",
@@ -42,6 +42,8 @@ PRIORITY = {
     "id_foreign_rejected": "P1",
     "ota_locked": "P1",
     "maintenance": "P3",
+    "service_request": "P3",
+    "lost_property": "P3",
     "locker_battery": "P3",
 }  # fmt: skip  (every other escalation and confirm card is P2)
 
@@ -240,6 +242,13 @@ def _decide(intent, entities, actor, view) -> Decision:
         return _result("escalate", "complaint")
     if intent == "negative_feedback":
         return _result("escalate", "negative_feedback")
+    if intent == "lost_property":
+        return _result("escalate", "lost_property")
+    if intent == "service_request":
+        # A person has to deliver it, so they need to know where: a room, or a name only one guest has.
+        if entities.get("room") is None and len(view.matches) != 1:
+            return _result("ask", "missing:booking")
+        return _result("escalate", "service_request")
     # 13-14: roles
     if intent == "status_summary":
         if actor.role in ("management", "approver"):

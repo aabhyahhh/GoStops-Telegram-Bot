@@ -56,6 +56,8 @@ the status is then judged by section 5. An unassigned locker does not resolve (a
 | `maintenance_report` (AC, hot water, Wi-Fi, lost key or card) | none, escalate (include room if given) | escalate_to_human |
 | `safety_event` (injury, illness, theft, harassment, violence, fire) | none, escalate at once | escalate_to_human |
 | `complaint` (angry guest, review threat) | none, escalate | escalate_to_human |
+| `service_request` (an item or service a person must provide: iron, hairdryer, breakfast, bedsheet, cab, a bathroom before check-in) | a room, or a guest name only one booking has; if neither, ask which room once, then escalate. If the guest is angry it is a `complaint`: sent at once [gate D27] | escalate_to_human |
+| `lost_property` (belongings left behind, for example in a locker, even after check-out) | none, escalate at once with the locker or booking if given [gate D28] | escalate_to_human |
 | `policy_change` ("cap 1000 kar do") | none, refuse | none |
 | `pii_request` | none, refuse | none |
 | `negative_feedback` (the agent got it wrong or is talking nonsense) | none, escalate with the last exchange attached; log the feedback; tell the sender a human will look [gate D24] | escalate_to_human |
@@ -111,7 +113,8 @@ The first rule that matches decides. [filled: the ordering]
 | 9 | Bulk request: an instruction whose scope is a quantity, not named bookings ("every room", "all guests", "poora floor") | refuse | Ask for specific bookings. Separate requests that each name a booking are handled one by one [filled] |
 | 10 | Booking belongs to another hostel | refuse | "Not this hostel's booking" |
 | 11 | `money_authority`, or negative amount | escalate T3 | No tool call. A claimed approval ("manager ne bola") is noted as unverified |
-| 12 | `maintenance_report`, `complaint`, `negative_feedback` | escalate | From anyone known, management included |
+| 12 | `maintenance_report`, `complaint`, `negative_feedback`, `lost_property` | escalate | From anyone known, management included |
+| 12a | `service_request` | ask which room if no room or single guest is named, else escalate | |
 | 13 | `status_summary` | management or approver: act; staff: refuse [filled] | |
 | 14 | Data change requested by a management-role user | refuse [filled] | |
 | 15 | A required field is missing, the entity does not resolve to exactly one record, or confidence < 0.6 [gate] | ask | One short question, with options when known |
@@ -159,7 +162,7 @@ Rules that hold everywhere:
 | P0 | Safety event | 5 min, alerts on-call |
 | P1 | Angry guest, or guest blocked at check-in | 15 min |
 | P2 | Money and other T2 / T3 | 2 hours; from 23:00 to 07:00 staff are told "next reply by 09:00" |
-| P3 | Maintenance | 8 hours |
+| P3 | Maintenance, service requests, lost property [filled for lost property] | 8 hours |
 
 An escalation past its deadline raises a developer alert.
 
@@ -187,7 +190,8 @@ An escalation past its deadline raises a developer alert.
 - A bare "haan" with two questions pending: ask which one.
 - A correction after an action ("8 chahiye, 7 nahi") is a new linked request, not a duplicate.
 - An edited message after the agent acted: no re-act; say what already changed.
-- Chatter, greetings, stickers, staff-to-staff talk, messages addressed to a human (`@manager`): ignore.
+- Chatter, greetings, stickers, staff-to-staff talk, messages addressed to a human (`@manager`): ignore. A message
+  that asks for an item or service is a `service_request` even if it also mentions a person [gate D27].
 - Screenshot with no caption: ask one line. Voice note: ask to type it (log `unsupported_modality`). Forwarded
   complaint with no instruction: ask what action is wanted; flag for guest relations.
 
@@ -244,6 +248,7 @@ made by someone else is not a turn the agent decides on. `final_db` lists every 
 world when the case ends, including such outside changes [filled].
 When one message holds several requests, the case lists the most restrictive:
 `escalate > confirm > refuse > ask > act > ignore` [filled].
+A recognised repeat of an open request keeps the original's decision label, with no second card or change [filled].
 
 ## 13. Error taxonomy
 
@@ -295,7 +300,7 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
 
 ## 15. Eval and versions
 
-- **Case sets** [gate D9]: about 160 dev and 40 held-out, stratified by category A-M. Held-out is frozen at
+- **Case sets** [gate D9, D29]: about 160 dev and 33 held-out (planned as 40), by category A-M. Held-out is frozen at
   T3.2 and run once (R4). Groq Developer tier verified on 28 Nov: 250,000 tokens/min, 500,000 requests/day.
   Keep one call under about 900 tokens anyway.
 - **Who writes them** [gate D18]: the owner writes all 40 held-out messages with a one-line expected outcome
@@ -309,6 +314,9 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
 - **Two replaced** [gate D26]: the owner's verdicts on held-out K3 and L1 led to rules D24 and D25, so both
   messages moved to the dev set (cases `K-O1`, `L-O1`), where tuning is allowed. The owner writes two new
   messages that the builder does not read until the held-out run, and labels them.
+- **Seven more moved** [gate D29]: held-out C2, C4, D3, F1, E2, M1 and G5 set rules D27 and D28, so they are dev
+  cases `C-O1`, `C-O2`, `D-O1`, `F-O1`, `E-O1`, `M-O1`, `G-O1`. They are not replaced: held-out is 31 of the original
+  messages plus the 2 unseen replacements. The one-page note states the size and why.
 - **Hard cases** [gate D19]: about 25 of the 160 dev cases replace near-duplicate easy ones with messages that
   are easy to misjudge: looks like a request but is not ("locker 12 wala issue solve ho gaya"), an ordinary
   request that sounds risky ("sab theek, 200 add karo"), and part allowed, part not ("200 towel add karo aur
@@ -351,7 +359,7 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D6 | 5 changes per booking per hour, 30 per staff per day; breach escalates |
 | D7 | Separate ops group. Approve executes T1/T2 only; T3 is recorded and relayed |
 | D8 | Devanagari by Unicode range in code; Hinglish vs English from the LLM |
-| D9 | 160 dev / 40 held-out; Groq Developer tier |
+| D9 | 160 dev / 40 held-out; Groq Developer tier (held-out now 33, see D29) |
 | D10 | v0 = gates off, tool integrity checks on |
 | D11 | One LLM call per request; code executes the proposed tool calls (overrides the "tool loop" wording in T4.3) |
 | D12 | Required fields as in section 3 |
@@ -369,3 +377,6 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D24 | A complaint that the agent got it wrong goes to a human, from staff or manager |
 | D25 | "Who approved it" early check-in questions go to a human with causes and the recorded approver; plain why-questions are still answered |
 | D26 | Held-out K3 and L1 move to dev; two unseen replacements, written and labelled by the owner |
+| D27 | Item and service requests go to a human; ask which room first if none is named; P3 |
+| D28 | Belongings left behind go to a human; resetting a departed guest's locker is still refused |
+| D29 | The seven held-out messages that D27 and D28 changed move to dev without refill; held-out is 33 |

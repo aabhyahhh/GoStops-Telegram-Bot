@@ -240,9 +240,10 @@ def load_cases(*paths) -> list[dict]:
 # --- the sets as a whole (T3.2) ------------------------------------------------------------------
 
 CASES_DIR = Path(__file__).resolve().parent / "cases"
-# The catalogue's category sizes (design PDF B2), scaled to each set.
+# The catalogue's category sizes (design PDF B2), scaled to each set. The held-out numbers are what is left
+# of 40 after seven messages that set rules moved to dev (D29).
 DEV_QUOTA = dict(zip("ABCDEFGHIJKLM", [14, 16, 16, 11, 11, 8, 19, 14, 9, 15, 12, 9, 6], strict=True))
-HELDOUT_QUOTA = dict(zip("ABCDEFGHIJKLM", [3, 4, 4, 3, 3, 2, 5, 3, 2, 4, 3, 2, 2], strict=True))
+HELDOUT_QUOTA = dict(zip("ABCDEFGHIJKLM", [3, 4, 2, 2, 2, 1, 4, 3, 2, 4, 3, 2, 1], strict=True))
 QUOTA_TOLERANCE = 1
 LANGUAGE_MIX = {"hi-latn": 60, "en": 25, "hi-deva": 15}  # percent of dev cases (D20)
 MIX_TOLERANCE = 5

@@ -321,7 +321,8 @@ def good_sets():
 
 
 def test_the_quotas_are_the_catalogue_split():
-    assert sum(run.DEV_QUOTA.values()) == 160 and sum(run.HELDOUT_QUOTA.values()) == 40
+    # held-out: 40 minus the seven moved to dev when they set rules (D29)
+    assert sum(run.DEV_QUOTA.values()) == 160 and sum(run.HELDOUT_QUOTA.values()) == 33
     assert set(run.DEV_QUOTA) == set(run.HELDOUT_QUOTA) == run.CATEGORIES
 
 

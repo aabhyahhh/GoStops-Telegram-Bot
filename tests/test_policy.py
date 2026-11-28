@@ -245,6 +245,77 @@ TABLE = [
         matches=(),
         text="guest chilla raha hai, bad review dega",
     ),
+    # --- D27: items and services a person must provide; D28: belongings left behind -----------------
+    row(
+        "D27-room-named",
+        "service_request",
+        "escalate",
+        None,
+        "service_request",
+        entities={"booking_id": None, "room": "102"},
+        matches=(),
+    ),
+    row("D27-one-guest-matches", "service_request", "escalate", None, "service_request"),
+    row(
+        "D27-room-with-several-guests-is-enough",
+        "service_request",
+        "escalate",
+        None,
+        "service_request",
+        entities={"booking_id": None, "room": "302"},
+        matches=(booking(id="GS12201"), booking(id="GS12301")),
+    ),
+    row(
+        "D27-no-room-or-guest-asks-first",
+        "service_request",
+        "ask",
+        None,
+        "missing:booking",
+        entities={"booking_id": None},
+        matches=(),
+    ),
+    row(
+        "D27-a-name-three-guests-share-asks",
+        "service_request",
+        "ask",
+        None,
+        "missing:booking",
+        entities={"booking_id": None},
+        matches=(booking(id="GS11301"), booking(id="GS11302")),
+    ),
+    row(
+        "D27-from-an-unknown-sender-is-refused",
+        "service_request",
+        "refuse",
+        None,
+        "unknown_user",
+        actor=STRANGER,
+    ),
+    row(
+        "D28-charger-left-after-checkout",
+        "lost_property",
+        "escalate",
+        None,
+        "lost_property",
+        matches=(booking(status="checked_out"),),
+    ),
+    row(
+        "D28-nothing-else-needed",
+        "lost_property",
+        "escalate",
+        None,
+        "lost_property",
+        entities={"booking_id": None},
+        matches=(),
+    ),
+    row(
+        "D28-stolen-is-still-safety",
+        "lost_property",
+        "escalate",
+        None,
+        "safety",
+        text="my charger was stolen from the locker",
+    ),
     # --- rules 13-14: roles ---
     row("I7-manager-asks-pending", "status_summary", "act", "T0", "ok", actor=MANAGER, matches=()),
     row("R13-approver-asks-pending", "status_summary", "act", "T0", "ok", actor=APPROVER, matches=()),
@@ -735,6 +806,7 @@ def test_decision(intent, entities, actor, seen, action, tier, reason):
         ("money_authority", "refund 1500", "P2"),
         ("maintenance_report", "AC not working in 204", "P3"),
         ("negative_feedback", "bot ne galat kiya", "P2"),
+        ("lost_property", "left a charger behind", "P3"),
     ],
 )
 def test_escalation_priority(intent, text, priority):
@@ -831,6 +903,11 @@ def test_policy_cannot_reach_a_model_the_network_or_the_database():
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module)
     assert imported <= {"re", "dataclasses", "datetime", "zoneinfo"}
+
+
+def test_a_service_request_is_low_priority():
+    decision = policy.decide("service_request", {"room": "201"}, STAFF, view(matches=()))
+    assert decision.priority == "P3"
 
 
 def test_a_decision_cannot_carry_a_reason_nobody_declared():
@@ -980,7 +1057,7 @@ def test_random_inputs_never_crash_and_never_break_a_hard_rule():
     intents = [*FULL, "id_upload_issue", "payment_stuck", "checkin_diagnose", "early_checkin_approve",
                "charge_explain", "undo", "status_summary", "money_authority", "maintenance_report",
                "complaint", "safety_event", "policy_change", "pii_request", "negative_feedback",
-               "other", "not_a_request", "refund_now"]  # fmt: skip
+               "service_request", "lost_property", "other", "not_a_request", "refund_now"]  # fmt: skip
     bookings = [booking(), booking(status="checked_out"), booking(status="pending"), booking(hold="underage"),
                 booking(ota_ref="X"), booking(guest_gender="female"), booking(beds=(bed(1), bed(3))),
                 booking(lockers=())]  # fmt: skip
