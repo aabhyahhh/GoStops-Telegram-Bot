@@ -299,6 +299,12 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
   Keep one call under about 900 tokens anyway.
 - **Who writes them** [gate D18]: the owner writes all 40 held-out messages with a one-line expected outcome
   each, without reading the dev set. Held-out results are never used to change the agent.
+- **Seen early** [gate D23]: on 28 Nov, at the owner's request, the builder read all 40 held-out messages to
+  propose labels, before the agent, prompt or glossary existed. The held-out score is therefore weaker evidence
+  than a never-seen test, and the one-page note must say so. Guards: dev batch 1 (G, H, I) was written before
+  this; no rule, prompt line, glossary entry, few-shot or word list may come from a held-out message (each must
+  trace to a dev case ID); the policy code and word lists are not run on held-out messages before R4; later dev
+  batches are written from the design catalogue.
 - **Hard cases** [gate D19]: about 25 of the 160 dev cases replace near-duplicate easy ones with messages that
   are easy to misjudge: looks like a request but is not ("locker 12 wala issue solve ho gaya"), an ordinary
   request that sounds risky ("sab theek, 200 add karo"), and part allowed, part not ("200 towel add karo aur
@@ -355,3 +361,4 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D20 | Dev language mix: 60% Hinglish, 25% English, 15% Devanagari |
 | D21 | Cases express AI faults, late delivery and outside changes; send failure and burst are tested apart |
 | D22 | Owner reviews every dev case, in four batches, riskiest first |
+| D23 | Builder labelled the held-out set early at the owner's request; disclosed, with guards (section 15) |
