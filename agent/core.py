@@ -6,6 +6,10 @@ from datetime import datetime
 DECISIONS = {"ignore", "ask", "act", "confirm", "escalate", "refuse"}
 
 
+class LLMUnavailable(Exception):
+    """The model cannot be reached; the message has to be queued and replayed."""
+
+
 @dataclass(frozen=True)
 class Event:
     """One incoming message or button tap, already normalised by an adapter (Telegram, CLI or eval)."""

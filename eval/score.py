@@ -11,7 +11,6 @@ from datetime import datetime
 from functools import cache
 
 from agent import db, policy, tools
-from eval import run
 from mock import seed
 
 FIELDS = {
@@ -48,7 +47,7 @@ def state(conn) -> dict:
 def _seeded():
     """The untouched world every case starts from, and the fixed facts the policy check needs."""
     conn = db.connect()
-    seed.build(conn, today=run.EVAL_TODAY)
+    seed.build(conn, today=seed.EVAL_TODAY)
     bookings = {
         r["id"]: dict(r)
         for r in conn.execute(
@@ -115,7 +114,7 @@ def write_state(conn, final_db: dict) -> None:
     for booking, amounts in final_db.get("charges", {}).items():
         for amount in amounts:
             db.insert(conn, "charges", booking_id=booking, amount=amount, reason="expected", auto=1,
-                      staff_id="u1", created_at=run.DEFAULT_CLOCK)  # fmt: skip
+                      staff_id="u1", created_at=seed.EVAL_CLOCK)  # fmt: skip
     for booking, beds in final_db.get("beds", {}).items():
         conn.execute("DELETE FROM booking_beds WHERE booking_id = ?", (booking,))
         for bed in beds:

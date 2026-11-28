@@ -16,6 +16,10 @@ HERE = Path(__file__).resolve().parent
 STAFF_FILE = HERE / "staff.json"
 LOCAL_STAFF_FILE = HERE / "staff.local.json"
 TOTAL_BOOKINGS = 60
+# Every eval case runs against the world built for this date, starting at this moment unless it
+# says otherwise.
+EVAL_TODAY = date(2026, 12, 1)
+EVAL_CLOCK = "2026-12-01T10:00:00+05:30"
 
 HOSTELS = {"H1": "Mock Hostel Alpha", "H2": "Mock Hostel Beta", "H3": "Mock Hostel Gamma"}
 

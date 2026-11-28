@@ -4,7 +4,7 @@ A fault is {"tool": name, "kind": kind, "times": 1}; `checkout_first` also takes
 The tool "llm" stands for the model itself; those faults are applied by the model client, not here.
 """
 
-from agent import db, tools
+from agent import core, db, tools
 
 KINDS = {
     "timeout",  # nothing applied
@@ -16,6 +16,22 @@ KINDS = {
     "checkout_first",  # the guest checks out between the agent's read and its write
 }
 LLM_KINDS = {"garbled", "down"}
+
+
+def flaky_llm(llm, listed):
+    """The model client, failing as the case's "llm" faults say: unreachable, or answering nonsense."""
+    pending = [{"times": 1} | fault for fault in listed if fault["tool"] == "llm"]
+
+    def call(messages, **params):
+        for fault in pending:
+            if fault["times"] > 0:
+                fault["times"] -= 1
+                if fault["kind"] == "down":
+                    raise core.LLMUnavailable("injected outage")
+                return {"content": "}{ not json", "prompt_tokens": 0, "completion_tokens": 0}
+        return llm(messages, **params)
+
+    return call
 
 
 class Toolbox:

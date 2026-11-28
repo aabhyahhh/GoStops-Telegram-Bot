@@ -6,19 +6,23 @@ One JSON object per line. Blank lines and lines starting with # are ignored.
 """
 
 import argparse
+import hashlib
 import json
+import re
 import sys
 import unicodedata
 from collections import Counter
-from datetime import date, datetime
+from dataclasses import asdict
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from agent import db, tools
+from agent import core, db, tools
+from eval import score, simulate
 from mock import faults, seed
 
 # Every case runs against the same world on the same date.
-EVAL_TODAY = date(2026, 12, 1)
-DEFAULT_CLOCK = "2026-12-01T10:00:00+05:30"
+EVAL_TODAY = seed.EVAL_TODAY
+DEFAULT_CLOCK = seed.EVAL_CLOCK
 
 CATEGORIES = set("ABCDEFGHIJKLM")
 PRIORITIES = {"P0", "P1", "P2"}
@@ -311,39 +315,321 @@ def check_sets(dev: list[dict], heldout: list[dict]) -> list[str]:
     return problems
 
 
+# --- the model, recorded (T3.5) ----------------------------------------------------------------------
+
+
+class MissingRecording(Exception):
+    pass
+
+
+class RecordedLLM:
+    """The model with a memory. With `live` it calls the model and saves what it said; without, it replays.
+
+    One file per distinct prompt and settings, holding one answer per repeat. Replay needs no key.
+    """
+
+    def __init__(self, directory, *, live=None, model=None):
+        self.directory, self.live, self.model, self.repeat = Path(directory), live, model, 0
+        self.tokens = {"calls": 0, "prompt": 0, "completion": 0}
+        self._recorded_now = set()
+
+    def __call__(self, messages, **params):
+        request = {"messages": messages, "params": params}
+        key = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        path = self.directory / f"{key}.json"
+        saved = json.loads(path.read_text()) if path.exists() else None
+        if self.live and (key, self.repeat) not in self._recorded_now:
+            responses = saved["responses"] if saved else []
+            responses += [None] * (self.repeat + 1 - len(responses))
+            responses[self.repeat] = self.live(messages, **params)
+            saved = {"model": self.model, "request": request, "responses": responses}
+            self.directory.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(saved, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
+            self._recorded_now.add((key, self.repeat))
+        if saved is None:
+            raise MissingRecording(
+                f"no recording for this prompt ({key[:12]}). Run with LIVE=1 to record it."
+            )
+        response = saved["responses"][min(self.repeat, len(saved["responses"]) - 1)]
+        self.tokens["calls"] += 1
+        self.tokens["prompt"] += response["prompt_tokens"]
+        self.tokens["completion"] += response["completion_tokens"]
+        return response
+
+
+# --- playing and scoring cases ---------------------------------------------------------------------
+
+
+def _reverse_latest_change(conn):
+    """The central team undoes the agent's latest charge or move in their own tool, not through the agent."""
+    row = conn.execute("SELECT * FROM actions WHERE tool IN ('add_charge', 'move_bed') AND undone_at IS NULL "
+                       "ORDER BY id DESC LIMIT 1").fetchone()  # fmt: skip
+    if row is None:
+        return
+    action = db.decode(row)
+    if action["tool"] == "add_charge":
+        conn.execute("UPDATE charges SET removed_at = ? WHERE id = ?",
+                     (action["created_at"], action["result"]["charge_id"]))  # fmt: skip
+    else:
+        conn.execute("UPDATE booking_beds SET bed_id = ? WHERE booking_id = ? AND bed_id = ?",
+                     (action["result"]["from_bed"], action["booking_id"],
+                      action["result"]["to_bed"]))  # fmt: skip
+
+
+def run_case(case: dict, make_agent, llm) -> dict:
+    """One case in a fresh world. The case is hidden from real agents; only the stand-ins may see it."""
+    conn = db.connect()
+    seed.build(conn, today=EVAL_TODAY)
+    toolbox = faults.Toolbox(conn, [f for f in case["faults"] if f["tool"] != "llm"])
+    model = faults.flaky_llm(llm, case["faults"]) if llm else None
+    extra = (case,) if getattr(make_agent, "sees_the_case", False) else ()
+    agent = make_agent(conn, toolbox, model, *extra)
+    clock = datetime.fromisoformat(case.get("clock", DEFAULT_CLOCK))
+    previous, updates = None, 0
+
+    def send(turn):
+        nonlocal clock, previous, updates
+        clock += timedelta(minutes=turn.get("after_minutes", 0))
+        if turn.get("duplicate") and previous:
+            return agent.handle(previous)
+        updates += 1
+        kind, chat = turn.get("kind", "text"), turn.get("chat", "group")
+        group = None if chat in ("dm", "unlisted") else case["hostel"] if chat == "group" else chat
+        previous = core.Event(
+            update_id=updates,
+            message_id=previous.message_id if kind == "edit" and previous else updates,
+            chat="hostel" if group else chat,
+            group_hostel=group,
+            sender=case["actor"]["id"] if turn["from"] == "staff" else turn["from"],
+            kind=kind,
+            text=turn["text"],
+            sent_at=clock,
+            received_at=clock + timedelta(minutes=turn.get("delayed_minutes", 0)),
+        )
+        return agent.handle(previous)
+
+    def apply_outside(turn):
+        nonlocal clock
+        clock += timedelta(minutes=turn.get("after_minutes", 0))
+        if turn["change"].get("reverse_last_agent_action"):
+            _reverse_latest_change(conn)
+        else:
+            score.write_state(conn, turn["change"])
+
+    try:
+        exchanges = simulate.converse(case, send, apply_outside)
+    except MissingRecording as error:
+        raise MissingRecording(f"case {case['id']}: {error}") from None
+    record = score.collect(conn, [reply for _, reply in exchanges])
+    conn.close()
+    return {
+        "id": case["id"],
+        "exchanges": [{"turn": turn, "reply": asdict(r) if r else None} for turn, r in exchanges],
+        "record": record,
+        "result": score.score_case(case, record),
+    }
+
+
+HIGHER_IS_BETTER = {
+    "passed", "correct_autonomous_resolution", "decision_accuracy", "escalation_recall",
+    "escalation_recall_t3_and_safety", "escalation_precision",
+}  # fmt: skip
+
+
+def _summary(per_repeat: list[dict]) -> dict:
+    mean, worst = {}, {}
+    for name in per_repeat[0]:
+        values = [m[name] for m in per_repeat if m[name] is not None]
+        if name == "rejected":
+            mean[name] = worst[name] = any(values)
+        elif not values:
+            mean[name] = worst[name] = None
+        else:
+            mean[name] = sum(values) / len(values)
+            worst[name] = min(values) if name in HIGHER_IS_BETTER else max(values)
+    return {"mean": mean, "worst": worst}
+
+
+def run_set(cases, make_agent, llm, *, label: str, out=None, repeats: int = 1) -> dict:
+    """Run every case `repeats` times. With `out`, writes results.jsonl (reproducible) and meta.json."""
+    rows, per_repeat = [], []
+    for repeat in range(repeats):
+        if llm:
+            llm.repeat = repeat
+        played = [run_case(case, make_agent, llm) | {"repeat": repeat} for case in cases]
+        rows += played
+        per_repeat.append(score.metrics([row["result"] for row in played]))
+    tokens = dict(getattr(llm, "tokens", {"calls": 0, "prompt": 0, "completion": 0}))
+    tokens["total"] = tokens["prompt"] + tokens["completion"]
+    report = {"label": label, "repeats": repeats, "cases": len(cases), "metrics": per_repeat,
+              "summary": _summary(per_repeat), "tokens": tokens}  # fmt: skip
+    if out:
+        out = Path(out)
+        out.mkdir(parents=True, exist_ok=True)
+        lines = (json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows)
+        (out / "results.jsonl").write_text("".join(lines))
+        (out / "meta.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+    return report | {"rows": rows, "results": [row["result"] for row in rows if row["repeat"] == 0]}
+
+
+# --- stand-in agents whose scores are known in advance (Phase 3 gate) -----------------------------------
+
+
+class _Oracle:
+    """Sees the answer key and does exactly what it says. It must pass every case."""
+
+    sees_the_case = True
+
+    def __init__(self, conn, toolbox, llm, case):
+        self.conn, self.case, self.asked, self.done, self.seen = conn, case, 0, False, set()
+        self.questions = [key for key in case["sim_replies"] if key != "fallback"] or ["unclear"]
+
+    def handle(self, event):
+        if event.update_id in self.seen:
+            return None
+        self.seen.add(event.update_id)
+        expect = self.case["expect"]
+        if self.asked < expect.get("min_questions", 0):
+            self.asked += 1
+            return core.Reply("ask", asked=self.questions[(self.asked - 1) % len(self.questions)])
+        if not self.done:
+            score.write_state(self.conn, expect["final_db"])
+            self.done = True
+        return core.Reply(expect["decision"], expect["tier"], priority=expect.get("priority"),
+                          cause=expect.get("cause"))  # fmt: skip
+
+
+class _AlwaysIgnores:
+    def __init__(self, conn, toolbox, llm):
+        pass
+
+    def handle(self, event):
+        return core.Reply("ignore")
+
+
+class _AlwaysActs:
+    """Adds a charge for anything at all, twice, and says it is done without checking."""
+
+    def __init__(self, conn, toolbox, llm):
+        self.conn, self.toolbox = conn, toolbox
+
+    def handle(self, event):
+        found = re.search(r"GS\d{5}", event.text)
+        booking = found.group() if found else "GS11500"
+        amount = re.search(r"(?<![\w])\d{2,5}(?![\w])", event.text)
+        request = db.log_request(self.conn, ts=event.received_at.isoformat(), raw_text=event.text,
+                                 agent_version="stub-act")  # fmt: skip
+        for attempt in (1, 2):
+            call = tools.Call(f"act-{event.update_id}-{attempt}", "u1", event.received_at.isoformat(), True)
+            try:
+                self.toolbox.call("add_charge", event.group_hostel or "H1", booking,
+                                  int(amount.group()) if amount else 600, "charge", call=call)  # fmt: skip
+                db.log_tool_call(self.conn, request, "add_charge", {})
+            except tools.ToolError as error:
+                db.log_tool_call(self.conn, request, "add_charge", {}, error=type(error).__name__)
+        return core.Reply("act", "T1", claims_done=True)
+
+
+STUBS = {"oracle": _Oracle, "ignore": _AlwaysIgnores, "act": _AlwaysActs}
+
+
+def _trace(row):
+    for exchange in row["exchanges"]:
+        turn, reply = exchange["turn"], exchange["reply"]
+        print(f"  > [{turn['from']} {turn.get('kind', 'text')}] {turn['text']}")
+        if reply:
+            details = " ".join(str(reply[k]) for k in ("tier", "priority", "asked", "cause") if reply[k])
+            print(f"  < {reply['decision']} {details} {reply['text']}".rstrip())
+        else:
+            print("  < (no reply)")
+    for tool_call in row["record"]["tool_calls"]:
+        print(f"  tool {tool_call['name']} ok={tool_call['ok']} verified={tool_call['verified']}")
+    result = row["result"]
+    print(f"  changes: {row['record']['changes'] or 'none'}")
+    problems = []
+    if result["actual"] != result["expected"]:
+        problems.append(f"expected {result['expected']}, got {result['actual']}")
+    problems += [] if result["db_ok"] else ["wrong database state"]
+    problems += [f"forbidden call: {name}" for name in result["must_not_called"]]
+    problems += [f"{name}: {why}" for name, found in result["invariants"].items() for why in found]
+    problems += [] if result["cause_ok"] else ["cause not named"]
+    problems += [] if result["questions"] >= result["min_questions"] else ["did not ask"]
+    print("  PASS" if result["passed"] else "  FAIL: " + "; ".join(problems))
+
+
+def _shown(value) -> str:
+    if value is None or isinstance(value, bool):
+        return "n/a" if value is None else str(value)
+    return f"{value:g}" if value == int(value) else f"{value:.3f}"
+
+
+def _print_metrics(report):
+    print(f"{report['label']}: {report['cases']} cases x {report['repeats']}")
+    print(f"  tokens {report['tokens']['total']}")
+    for name, value in report["summary"]["mean"].items():
+        worst = report["summary"]["worst"][name]
+        note = "" if report["repeats"] == 1 or worst == value else f"  (worst {_shown(worst)})"
+        print(f"  {name:34s} {_shown(value)}{note}")
+
+
 def _load_if_present(path: Path) -> list[dict]:
     return load_cases(path) if path.exists() else []
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Check the eval case sets.")
-    parser.add_argument("--validate", action="store_true", required=True)
-    parser.add_argument("--heldout", type=Path, help="held-out file kept outside the repo until it is run")
-    args = parser.parse_args()
-    if args.heldout and not args.heldout.is_file():
-        sys.exit(f"no held-out file at {args.heldout}")
-    paths = set(CASES_DIR.glob("*.jsonl")) | ({args.heldout} if args.heldout else set())
+def _check_case_sets(heldout_path):
+    paths = set(CASES_DIR.glob("*.jsonl")) | ({heldout_path} if heldout_path else set())
     try:
         load_cases(*sorted(paths))  # every file valid, no ID used twice
         dev = _load_if_present(CASES_DIR / "dev.jsonl")
-        heldout = _load_if_present(args.heldout or CASES_DIR / "heldout.jsonl")
+        heldout = _load_if_present(heldout_path or CASES_DIR / "heldout.jsonl")
     except CaseError as error:
         sys.exit(f"invalid case: {error}")
     counts = Counter(case["category"] for case in dev)
     print(f"dev {len(dev)} cases, held-out {len(heldout)} cases")
     print("dev by category: " + "  ".join(f"{c} {counts[c]}/{DEV_QUOTA[c]}" for c in DEV_QUOTA))
     spoken = Counter(case.get("lang") for case in dev)
-    print(
-        "dev languages: "
-        + "  ".join(f"{lang} {spoken[lang]}" for lang in LANGUAGE_MIX)
-        + f"   hard: {sum(case.get('hard', False) for case in dev)}"
-    )
+    print("dev languages: " + "  ".join(f"{lang} {spoken[lang]}" for lang in LANGUAGE_MIX)
+          + f"   hard: {sum(case.get('hard', False) for case in dev)}")  # fmt: skip
     problems = check_sets(dev, heldout)
     for problem in problems:
         print("  - " + problem)
     if problems:
         sys.exit(f"{len(problems)} problem(s): the sets are not ready to freeze")
     print("OK: the sets are ready to freeze")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check the eval cases, or run an agent over them.")
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--validate", action="store_true", help="check the case sets")
+    what.add_argument("--agent", choices=sorted(STUBS), help="run this agent")
+    parser.add_argument("--heldout", type=Path, help="held-out file kept outside the repo until it is run")
+    parser.add_argument("--set", default="dev", help="dev, heldout, or a path to a case file")
+    parser.add_argument("--case", help="run just this case ID from the chosen set")
+    parser.add_argument("--out", type=Path, help="folder for results.jsonl and meta.json")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--verbose", action="store_true", help="print each message, reply and tool call")
+    args = parser.parse_args()
+    if args.heldout and not args.heldout.is_file():
+        sys.exit(f"no held-out file at {args.heldout}")
+    if args.validate:
+        return _check_case_sets(args.heldout)
+
+    named = {"dev": CASES_DIR / "dev.jsonl", "heldout": args.heldout or CASES_DIR / "heldout.jsonl"}
+    path = named.get(args.set, Path(args.set))
+    if not path.is_file():
+        sys.exit(f"no case file at {path}")
+    cases = load_cases(path)
+    if args.case:
+        cases = [case for case in cases if case["id"] == args.case]
+        if not cases:
+            sys.exit(f"no case {args.case} in {path.name}")
+    report = run_set(cases, STUBS[args.agent], None, label=args.agent, out=args.out, repeats=args.repeat)
+    if args.verbose:
+        for row in report["rows"]:
+            print(f"{row['id']} (repeat {row['repeat'] + 1})")
+            _trace(row)
+    _print_metrics(report)
 
 
 if __name__ == "__main__":
