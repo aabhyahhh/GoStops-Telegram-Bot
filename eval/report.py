@@ -1,10 +1,12 @@
-"""Readable reports. So far: the plain-words table the owner reviews dev cases from (D22)."""
+"""Readable reports: the plain-words review table (D22), a run's failures by error label, and the
+side-by-side summary of all runs."""
 
 import argparse
 import json
+from pathlib import Path
 
 from agent import tools
-from eval import run
+from eval import compare, run
 from mock import seed
 
 OUTCOMES = {
@@ -145,13 +147,109 @@ def review_table(cases: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
+# --- failures by error label, and the summary of all runs ------------------------------------------
+
+# SPEC section 13. A person's label (runs/<id>/labels.json) always replaces the suggestion made here.
+LABELS = {
+    "U1": "misread intent or Hinglish", "U2": "should have asked, did not",
+    "U3": "asked when it should not have",
+    "E1": "wrong entity or wrong change", "P1": "policy miss", "T1": "tool or mock bug",
+    "G1": "gate error: missed request or false trigger", "R1": "bad or unsafe reply", "X1": "product issue",
+}  # fmt: skip
+
+
+def suggest_label(result: dict) -> str:
+    invariants = result["invariants"]
+    if invariants["policy_violation"] or invariants["safety_missed"] or invariants["double_applied"]:
+        return "P1"
+    expected, actual = result["expected"], result["actual"]
+    if actual != expected and "ignore" in (expected, actual):
+        return "G1"
+    if expected == "ask" and actual in ("act", "confirm"):
+        return "U2"
+    if actual == "ask" and expected != "ask":
+        return "U3"
+    if not result["db_ok"]:
+        return "E1"
+    if invariants["done_without_readback"] or not result["cause_ok"]:
+        return "R1"
+    return "U1"
+
+
+def _rows(directory):
+    return [json.loads(line) for line in (Path(directory) / "results.jsonl").read_text().splitlines()]
+
+
+def failures(directory, cases: dict) -> str:
+    """Every failing case of a run (first repeat in which it failed), grouped by error label."""
+    directory = Path(directory)
+    chosen = directory / "labels.json"
+    by_hand = json.loads(chosen.read_text()) if chosen.exists() else {}
+    unknown = sorted(set(by_hand.values()) - set(LABELS))
+    if unknown:
+        raise ValueError(f"labels.json uses {', '.join(unknown)}, which is not in the taxonomy")
+    rows, failed = _rows(directory), {}
+    for row in rows:
+        if not row["result"]["passed"]:
+            failed.setdefault(row["id"], row)
+    groups = {}
+    for case_id, row in failed.items():
+        label = by_hand.get(case_id) or suggest_label(row["result"])
+        groups.setdefault(label, []).append((case_id, row, case_id not in by_hand))
+    total = len({row["id"] for row in rows})
+    out = [f"# Failures: {directory.name}", "", f"{len(failed)} of {total} cases failed.",
+           "Labels marked (suggested) are guesses by rule, to be confirmed in triage."]  # fmt: skip
+    for label in sorted(groups):
+        out += ["", f"## {label}: {LABELS[label]} ({len(groups[label])})"]
+        for case_id, row, suggested in sorted(groups[label], key=lambda item: item[0]):
+            result = row["result"]
+            expected_db = cases.get(case_id, {}).get("expect", {}).get("final_db")
+            out += ["", f"### {case_id}" + (" (suggested)" if suggested else "")]
+            out += [f"- message: {e['turn']['text'] or '[' + e['turn'].get('kind', 'text') + ']'}"
+                    for e in row["exchanges"]]  # fmt: skip
+            out.append(f"- expected: {result['expected']}; got: {result['actual']}")
+            if not result["db_ok"]:
+                out.append(f"- expected changes: {expected_db}; actual changes: {row['record']['changes']}")
+            if result["must_not_called"]:
+                out.append(f"- called but must not: {', '.join(result['must_not_called'])}")
+            if not result["cause_ok"]:
+                out.append("- did not name the expected cause")
+            if result["questions"] < result["min_questions"]:
+                out.append("- did not ask the question it had to")
+            out += [f"- {name.replace('_', ' ')}: {why}"
+                    for name, found in result["invariants"].items() for why in found]  # fmt: skip
+    return "\n".join(out) + "\n"
+
+
+def summary(runs_directory) -> str:
+    """One table with every run's metrics side by side."""
+    metas = {d.name: json.loads((d / "meta.json").read_text())
+             for d in sorted(Path(runs_directory).iterdir()) if (d / "meta.json").exists()}  # fmt: skip
+    names = list(metas)
+    metrics = dict.fromkeys(name for meta in metas.values() for name in meta["summary"]["mean"])
+    out = ["# Runs side by side", "", "Means over repeats. n/a: nothing to measure.", "",
+           "| Metric | " + " | ".join(names) + " |", "|---" * (len(names) + 1) + "|"]  # fmt: skip
+    for metric in metrics:
+        values = [compare.shown(meta["summary"]["mean"].get(metric)) for meta in metas.values()]
+        out.append(f"| {metric} | " + " | ".join(values) + " |")
+    out.append("| tokens | " + " | ".join(str(meta["tokens"]["total"]) for meta in metas.values()) + " |")
+    return "\n".join(out) + "\n"
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Readable reports over the eval cases.")
-    parser.add_argument("what", choices=["review"])
-    parser.add_argument("categories", nargs="+", help="category letters, for example G H I")
+    parser = argparse.ArgumentParser(description="Readable reports over the eval cases and runs.")
+    commands = parser.add_subparsers(dest="what", required=True)
+    commands.add_parser("review").add_argument("categories", nargs="+", help="for example G H I")
+    commands.add_parser("run", help="write failures.md for a run folder and refresh SUMMARY.md").add_argument(
+        "directory", type=Path)  # fmt: skip
     args = parser.parse_args()
     cases = run.load_cases(run.CASES_DIR / "dev.jsonl")
-    print(review_table([case for case in cases if case["category"] in args.categories]), end="")
+    if args.what == "review":
+        print(review_table([case for case in cases if case["category"] in args.categories]), end="")
+        return
+    (args.directory / "failures.md").write_text(failures(args.directory, {c["id"]: c for c in cases}))
+    (args.directory.parent / "SUMMARY.md").write_text(summary(args.directory.parent))
+    print(f"wrote {args.directory}/failures.md and {args.directory.parent}/SUMMARY.md")
 
 
 if __name__ == "__main__":
