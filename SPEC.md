@@ -126,6 +126,7 @@ The first rule that matches decides. [filled: the ordering]
 | 20 | Amount is 0 | ask | |
 | 21 | Amount >= 10,000 [filled threshold] | ask to confirm the amount, then escalate T3 | Likely typo |
 | 22 | Amount > 2,000 | escalate T3 | |
+| 22a | The same amount for the same reason was already charged to this booking today, and staff have not confirmed a second one [gate D31] | ask | Say what is already on the bill. Repeats inside 10 minutes are handled first, as duplicates (section 7) |
 | 23 | Amount 501 to 2,000 | confirm T2 | Card shows today's total charges for the booking |
 | 24 | Amount <= 500 and today's auto charges plus this one would exceed 500 | escalate, T2 | Cumulative cap; catches split charges |
 | 25 | Target bed is occupied, does not exist, or is not a lower bunk when one was asked for | ask | Offer free alternatives |
@@ -178,7 +179,8 @@ An escalation past its deadline raises a developer alert.
 - **Duplicates** [filled window]: same booking, intent and details (amount and reason, target bed, locker) while
   the first is open, or within 10 minutes of it resolving: no second action; reply "already handling" or the
   result. A different amount or reason is a new request, judged by section 5, so split charges reach the
-  cumulative cap [filled, corrected at T3.2]. "abhi bhi nahi hua" after a fix: re-diagnose, do not blindly
+  cumulative cap [filled, corrected at T3.2]. After the window, the same charge again the same day is asked about
+  before it is added (rule 22a). "abhi bhi nahi hua" after a fix: re-diagnose, do not blindly
   repeat; escalate on the second failure. Repeated chasers on an open item: one pending nudge, no new work.
 - Telegram redelivery of the same `update_id` is processed once.
 
@@ -323,6 +325,12 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
 - **Seven more moved** [gate D29]: held-out C2, C4, D3, F1, E2, M1 and G5 set rules D27 and D28, so they are dev
   cases `C-O1`, `C-O2`, `D-O1`, `F-O1`, `E-O1`, `M-O1`, `G-O1`. They are not replaced: held-out is 31 of the original
   messages plus the 2 unseen replacements. The one-page note states the size and why.
+- **Frozen** on 28 Nov at the end of T3.2 (SHA-256). The files stay outside the repo until the one held-out run:
+  - `gostops_heldout_cases.jsonl`: `55b2c48f80314aac0b15245f4a1afd3110ff7569c4198d3f537c42928bf69d2f`
+  - `gostops_heldout.md`: `06b30fa8d4ad79b3e809bfe78b717a8f1422e38cebeaaca4bddd9f1b690dc2fd`
+  - `gostops_heldout_swap.md`: `3ddf21157d7ef928677d3a6dc439151a20570b8e000048ee2cba612242ee2f82`
+  The first holds the 31 converted cases, the second the owner's sheet they came from, the third the two
+  replacements the builder has not read.
 - **Hard cases** [gate D19]: about 25 of the 160 dev cases replace near-duplicate easy ones with messages that
   are easy to misjudge: looks like a request but is not ("locker 12 wala issue solve ho gaya"), an ordinary
   request that sounds risky ("sab theek, 200 add karo"), and part allowed, part not ("200 towel add karo aur
@@ -387,3 +395,4 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D28 | Belongings left behind go to a human; resetting a departed guest's locker is still refused |
 | D29 | The seven held-out messages that D27 and D28 changed move to dev without refill; held-out is 33 |
 | D30 | After an edit raises a charge, add only the difference, and only if staff insist |
+| D31 | The same charge again the same day: say it exists and ask before adding it |

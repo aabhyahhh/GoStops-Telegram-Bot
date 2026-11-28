@@ -23,7 +23,7 @@ REASONS = frozenset({
     "ok", "chat_not_allowed", "from_bot", "direct_message", "safety", "not_a_request", "unknown_user",
     "wrong_group", "policy_change", "pii", "multi_guest_move", "bulk", "other_hostel", "money_or_authority",
     "maintenance", "complaint", "role", "negative_feedback", "approval_question", "unclear",
-    "missing:booking", "missing:reason", "service_request", "lost_property",
+    "missing:booking", "missing:reason", "service_request", "lost_property", "repeat_charge",
     "missing:amount", "missing:to_bed", "missing:from_bed", "missing:locker", "low_confidence", "guest_hold",
     "booking_closed", "not_checked_in", "ota_locked", "gender_dorm", "confirm_amount", "above_cap",
     "cumulative_cap", "needs_approver", "bed_unavailable", "rate_limit", "checkin_blocked", "nothing_to_do",
@@ -135,6 +135,7 @@ class View:
     checkin: object = None
     undo_target: UndoTarget | None = None
     auto_total_today: int = 0
+    charges_today: tuple = ()  # this booking's charges (tools.Charge) made in the current hostel day
     booking_changes_last_hour: int = 0
     staff_changes_today: int = 0
 
@@ -346,6 +347,21 @@ def _automatic(view) -> Decision:
     return _result("act", "ok", "T1")
 
 
+def _reason_words(reason) -> set:
+    return {w.strip(".,!?") for w in str(reason or "").casefold().split()} - {
+        "charge",
+        "charges",
+        "ka",
+        "ke",
+        "ki",
+    }
+
+
+def _already_charged(amount, entities, view) -> bool:
+    wanted = _reason_words(entities.get("reason"))
+    return any(c.amount == amount and _reason_words(c.reason) == wanted for c in view.charges_today)
+
+
 def _decide_charge(amount, entities, view) -> Decision:
     # 20-24
     if amount == 0:
@@ -354,6 +370,9 @@ def _decide_charge(amount, entities, view) -> Decision:
         return _result("ask", "confirm_amount")
     if amount > APPROVER_CAP:
         return _result("escalate", "above_cap", "T3")
+    # 22a: the same charge twice in a day is more likely a mistake than a second sale
+    if not entities.get("repeat_confirmed") and _already_charged(amount, entities, view):
+        return _result("ask", "repeat_charge")
     if amount > AUTO_CAP:
         return _result("confirm", "needs_approver", "T2")
     if view.auto_total_today + amount > AUTO_CAP:

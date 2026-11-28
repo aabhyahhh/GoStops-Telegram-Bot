@@ -40,7 +40,7 @@ TURN_CHATS = {"group", "dm", "unlisted", *seed.HOSTELS}
 # What the agent may be asking about, plus what the user says to anything unexpected.
 REPLY_KEYS = {
     "booking", "to_bed", "from_bed", "amount", "reason", "locker", "confirm_amount", "bed_unavailable",
-    "which_request", "unclear", "low_confidence", "fallback",
+    "which_request", "unclear", "low_confidence", "confirm_repeat", "fallback",
 }  # fmt: skip
 REPLY_DETAIL_KEYS = {"text", "after_minutes", "from"}
 REQUIRED = {"id", "category", "prio", "hostel", "actor", "turns", "sim_replies", "faults", "expect"}

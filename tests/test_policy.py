@@ -70,6 +70,10 @@ def undo_target(tool="add_charge", auto=True, age=5, staff_id="u1", reversible=T
     return policy.UndoTarget(tool, auto, age, staff_id, reversible)
 
 
+def paid(amount, reason):
+    return tools.Charge(1, amount, reason, True, "2026-12-01T09:00:00+05:30")
+
+
 def view(**changes):
     return replace(policy.View(chat="hostel", group_hostel="H1", matches=(booking(),)), **changes)
 
@@ -534,6 +538,55 @@ TABLE = [
         "T2",
         "needs_approver",
         text="URGENT!!! guest chilla raha hai jaldi karo",
+    ),
+    # --- D31: the same charge again the same day is asked about, never silently added ---------------
+    charge(
+        "D31-same-amount-and-reason", 200, "ask", None, "repeat_charge", charges_today=(paid(200, "towel"),)
+    ),
+    charge(
+        "D31-reason-worded-slightly-differently",
+        200,
+        "ask",
+        None,
+        "repeat_charge",
+        charges_today=(paid(200, "Towel charge"),),
+    ),
+    charge(
+        "D31-staff-say-yes-add-another",
+        200,
+        "act",
+        "T1",
+        "ok",
+        entities={"repeat_confirmed": True},
+        charges_today=(paid(200, "towel"),),
+    ),
+    charge("D31-same-amount-other-reason", 200, "act", "T1", "ok", charges_today=(paid(200, "laundry"),)),
+    charge("D31-same-reason-other-amount", 100, "act", "T1", "ok", charges_today=(paid(200, "towel"),)),
+    charge(
+        "D31-confirmed-repeat-still-meets-the-daily-cap",
+        400,
+        "escalate",
+        "T2",
+        "cumulative_cap",
+        entities={"repeat_confirmed": True},
+        auto_total_today=400,
+        charges_today=(paid(400, "towel"),),
+    ),
+    charge(
+        "D31-asked-before-the-approver-card",
+        900,
+        "ask",
+        None,
+        "repeat_charge",
+        charges_today=(paid(900, "towel"),),
+    ),
+    charge(
+        "D31-above-the-cap-is-still-human-only",
+        2500,
+        "escalate",
+        "T3",
+        "above_cap",
+        charges_today=(paid(2500, "towel"),),
     ),
     # --- rules 25-26: bed moves ---
     move("A2-same-room", "act", "T1", "ok", entities={"wants_lower": True}),
