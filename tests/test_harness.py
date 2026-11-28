@@ -7,6 +7,7 @@ import pytest
 
 from agent import tools
 from eval import report, run
+from mock import faults
 
 VALID = {
     "id": "G1b",
@@ -476,3 +477,22 @@ def test_review_names_the_only_tool_allowed_rather_than_every_forbidden_one():
     others = sorted(set(tools.WRITES) - {"add_charge"})
     text = review(expect=VALID["expect"] | {"decision": "act", "tier": "T1", "must_not": others})
     assert "Only add_charge may change data" in text and "Must not call:" not in text
+
+
+@pytest.mark.parametrize("kind", sorted(faults.KINDS))
+def test_review_says_every_tool_fault_in_plain_words(kind):
+    extra = {"booking": "GS12345"} if kind == "checkout_first" else {}
+    tool = "get_booking" if kind == "stale_read" else "add_charge"
+    text = review(faults=[{"tool": tool, "kind": kind, "times": 2} | extra])
+    setup = next(part for part in text.split("<br>") if "Setup:" in part)
+    assert kind not in setup.replace("times out", ""), setup
+    assert tool in setup and "(2 times)" in setup
+
+
+@pytest.mark.parametrize(
+    "kind, words", [("forward", "forwards a message"), ("edit", "edits the earlier message")]
+)
+def test_review_says_what_a_forward_or_an_edit_is(kind, words):
+    turns = [{"from": "staff", "text": "abc", "kind": kind}]
+    text = review(turns=turns)
+    assert words in text and f"[{kind}]" not in text

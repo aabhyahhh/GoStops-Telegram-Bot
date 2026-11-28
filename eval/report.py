@@ -19,6 +19,16 @@ TAPS = {"tap_approve": "taps Approve", "tap_reject": "taps Reject", "tap_undo": 
         "tap_down": "taps thumbs-down"}  # fmt: skip
 NOT_TEXT = {"voice": "[voice note]", "photo": "[photo]", "sticker": "[sticker]"}
 AI_FAULTS = {"garbled": "the AI answers nonsense", "down": "the AI is down"}
+TOOL_FAULTS = {
+    "timeout": "{tool} gets no answer (times out)",
+    "error_500": "{tool} returns an error",
+    "partial": "{tool} fails halfway",
+    "stale_read": "{tool} returns out-of-date data",
+    "bad_schema": "{tool} sends back an unreadable answer",
+    "timeout_after_apply": "{tool} does the work but the answer is lost",
+    "checkout_first": "the guest checks out just before {tool} runs",
+}
+SENT_AS = {"forward": "(forwards a message) ", "edit": "(edits the earlier message to) "}
 
 
 def _people():
@@ -70,14 +80,15 @@ def _turn(turn, case, people):
     if kind in TAPS:
         reason = f": “{turn['text']}”" if turn["text"] else ""
         return f"{prefix}**{who}** {TAPS[kind]}{reason}"
-    marker = NOT_TEXT.get(kind, f"[{kind}] " if kind != "text" else "")
+    marker = NOT_TEXT.get(kind, SENT_AS.get(kind, ""))
     return f"{prefix}**{who}**: {marker}{turn['text']}"
 
 
 def _chat(case, people):
     lines = [_turn(turn, case, people) for turn in case["turns"]]
     for fault in case["faults"]:
-        what = AI_FAULTS[fault["kind"]] if fault["tool"] == "llm" else f"{fault['tool']}: {fault['kind']}"
+        wording = AI_FAULTS if fault["tool"] == "llm" else TOOL_FAULTS
+        what = wording[fault["kind"]].format(tool=fault["tool"])
         times = f" ({fault['times']} times)" if fault.get("times", 1) > 1 else ""
         lines.append(f"*Setup: {what}{times}*")
     for question, reply in case["sim_replies"].items():

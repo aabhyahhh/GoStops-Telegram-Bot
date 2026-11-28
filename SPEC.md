@@ -249,6 +249,9 @@ world when the case ends, including such outside changes [filled].
 When one message holds several requests, the case lists the most restrictive:
 `escalate > confirm > refuse > ask > act > ignore` [filled].
 A recognised repeat of an open request keeps the original's decision label, with no second card or change [filled].
+More labels [filled]: an edit to a message the agent already acted on = `act` (an answer, no new change); an
+escalation caused by a failed tool carries the tier of the action that failed; after an AI outage the replayed
+message is judged by its normal outcome.
 
 ## 13. Error taxonomy
 
