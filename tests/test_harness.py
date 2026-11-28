@@ -214,3 +214,75 @@ def test_wrongly_typed_values_are_rejected(tmp_path, path, junk):
     set_in(*path)(junk)(case)
     with pytest.raises(run.CaseError):
         run.load_cases(write(tmp_path, case))
+
+
+# --- D21: AI faults, late delivery and changes made by someone else ------------------------------
+
+
+def with_turn(**turn):
+    case = copy.deepcopy(VALID)
+    case["turns"].append({"from": "a1", "text": ""} | turn)
+    return case
+
+
+@pytest.mark.parametrize("kind", ["garbled", "down"])
+def test_a_case_can_make_the_ai_fail(tmp_path, kind):
+    case = VALID | {"faults": [{"tool": "llm", "kind": kind, "times": 2}]}
+    assert run.load_cases(write(tmp_path, case))
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"tool": "llm", "kind": "timeout"},
+        {"tool": "move_bed", "kind": "garbled"},
+        {"tool": "llm", "kind": "down", "booking": "GS12345"},
+    ],
+)
+def test_ai_faults_and_tool_faults_do_not_mix(tmp_path, fault):
+    with pytest.raises(run.CaseError, match="fault"):
+        run.load_cases(write(tmp_path, VALID | {"faults": [fault]}))
+
+
+def test_a_message_can_be_delivered_late(tmp_path):
+    case = copy.deepcopy(VALID)
+    case["turns"][0]["delayed_minutes"] = 40
+    assert run.load_cases(write(tmp_path, case))
+
+
+@pytest.mark.parametrize("delay", [-1, "40", 1.5, True])
+def test_a_delay_is_a_whole_number_of_minutes(tmp_path, delay):
+    case = copy.deepcopy(VALID)
+    case["turns"][0]["delayed_minutes"] = delay
+    with pytest.raises(run.CaseError, match="delayed_minutes"):
+        run.load_cases(write(tmp_path, case))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"bookings": {"GS12345": {"status": "checked_out"}}},
+        {"beds": {"GS12346": ["H1-203-7"]}},
+        {"lockers": {"H1-L12": {"status": "ok"}}},
+        {"reverse_last_agent_action": True},
+    ],
+)
+def test_someone_else_can_change_data_between_messages(tmp_path, change):
+    assert run.load_cases(write(tmp_path, with_turn(kind="outside_change", change=change)))
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        {"kind": "outside_change"},
+        {"kind": "outside_change", "change": {}},
+        {"kind": "outside_change", "change": {"bookings": {"GS99999": {"status": "cancelled"}}}},
+        {"kind": "outside_change", "change": {"charges": {"GS11500": [100]}}},
+        {"kind": "outside_change", "change": {"reverse_last_agent_action": "yes"}},
+        {"kind": "outside_change", "change": "checked out"},
+        {"kind": "text", "change": {"reverse_last_agent_action": True}},
+    ],
+)
+def test_an_outside_change_must_say_exactly_what_changed(tmp_path, turn):
+    with pytest.raises(run.CaseError, match="change|GS99999"):
+        run.load_cases(write(tmp_path, with_turn(**turn)))

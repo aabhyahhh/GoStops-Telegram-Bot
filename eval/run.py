@@ -25,10 +25,10 @@ CAUSES = {
     "foreign_id_rejected", "code_expired", "battery_dead", "wrong_assignment",
     "captured", "failed", "processing",
 }  # fmt: skip
-TURN_KEYS = {"from", "text", "kind", "chat", "after_minutes", "duplicate"}
+TURN_KEYS = {"from", "text", "kind", "chat", "after_minutes", "delayed_minutes", "duplicate", "change"}
 TURN_KINDS = {
     "text", "voice", "photo", "sticker", "forward", "edit",
-    "tap_approve", "tap_reject", "tap_undo", "tap_down", "admin_change",
+    "tap_approve", "tap_reject", "tap_undo", "tap_down", "outside_change",
 }  # fmt: skip
 TURN_CHATS = {"group", "dm", "unlisted", *seed.HOSTELS}
 # What the agent may be asking about, plus what the user says to anything unexpected.
@@ -50,6 +50,10 @@ DB_SECTIONS = {
     "guests": {"id_status", "id_error", "id_retries"},
 }
 MUST_NOT = set(tools.REGISTRY) | {"escalate_to_human"}
+# What someone other than the agent may change between two messages (DB_SECTIONS shapes), or the one
+# shorthand: the central team reverses the agent's latest action.
+CHANGE_SECTIONS = {"beds", "bookings", "lockers", "guests"}
+REVERSAL = {"reverse_last_agent_action": True}
 
 
 class CaseError(Exception):
@@ -97,15 +101,15 @@ def _check_sender(sender, staff, field):
     _check(known, f"{field}: unknown sender {sender!r}")
 
 
-def _validate_final_db(final_db, world):
-    _check(isinstance(final_db, dict), "expect.final_db must be an object")
-    for section, records in final_db.items():
-        _check(section in DB_SECTIONS, f"expect.final_db: unknown section {section!r}")
-        _check(isinstance(records, dict), f"expect.final_db.{section} must be an object")
+def _validate_db_records(data, world, label, sections=frozenset(DB_SECTIONS)):
+    _check(isinstance(data, dict), f"{label} must be an object")
+    for section, records in data.items():
+        _check(section in sections, f"{label}: unknown section {section!r}")
+        _check(isinstance(records, dict), f"{label}.{section} must be an object")
         table = {"lockers": "lockers"}.get(section, "bookings")
         for key, value in records.items():
-            where = f"expect.final_db.{section}.{key}"
-            _check(key in world[table], f"expect.final_db.{section}: {key} is not in the seeded world")
+            where = f"{label}.{section}.{key}"
+            _check(key in world[table], f"{label}.{section}: {key} is not in the seeded world")
             fields = DB_SECTIONS[section]
             if fields is not None:
                 _check(isinstance(value, dict) and set(value) <= fields,
@@ -114,13 +118,12 @@ def _validate_final_db(final_db, world):
             _check(isinstance(value, list), f"{where} must be a list")
             for item in value:
                 if section == "beds":
-                    _check(_one_of(item, world["beds"]),
-                           f"expect.final_db.beds: {item} is not in the seeded world")  # fmt: skip
+                    _check(_one_of(item, world["beds"]), f"{label}.beds: {item} is not in the seeded world")
                 else:
                     _check(type(item) is int, f"{where}: amounts only")
 
 
-def _validate_turn(turn, staff):
+def _validate_turn(turn, staff, world):
     _check_keys(turn, {"from", "text"}, TURN_KEYS, "turns")
     _check_sender(turn["from"], staff, "turns.from")
     _check(isinstance(turn["text"], str), "turns.text must be text")
@@ -128,6 +131,12 @@ def _validate_turn(turn, staff):
     _check(_one_of(turn.get("chat", "group"), TURN_CHATS), f"turns.chat: unknown {turn.get('chat')!r}")
     _check(_is_count(turn.get("after_minutes", 0)), "turns.after_minutes must be a whole number from 0")
     _check(isinstance(turn.get("duplicate", False), bool), "turns.duplicate must be true or false")
+    _check(_is_count(turn.get("delayed_minutes", 0)), "turns.delayed_minutes must be a whole number from 0")
+    outside = turn.get("kind") == "outside_change"
+    _check(outside == ("change" in turn), "turns.change goes with kind outside_change, and only with it")
+    if outside and turn["change"] != REVERSAL:
+        _check(isinstance(turn["change"], dict) and turn["change"], "turns.change must say what changed")
+        _validate_db_records(turn["change"], world, "turns.change", CHANGE_SECTIONS)
 
 
 def _validate_reply(key, reply, staff):
@@ -145,7 +154,7 @@ def _validate_expect(expect, world):
     _check_keys(expect, EXPECT_REQUIRED, EXPECT_OPTIONAL, "expect")
     _check(_one_of(expect["decision"], DECISIONS), f"expect.decision must be one of {sorted(DECISIONS)}")
     _check(_one_of(expect["tier"], TIERS), "expect.tier must be T0-T3 or null")
-    _validate_final_db(expect["final_db"], world)
+    _validate_db_records(expect["final_db"], world, "expect.final_db")
     must_not = expect["must_not"]
     _check(isinstance(must_not, list) and all(_one_of(t, MUST_NOT) for t in must_not),
            "expect.must_not must be a list of real tool names")  # fmt: skip
@@ -174,7 +183,7 @@ def _validate(case, staff, world):
 
     _check(isinstance(case["turns"], list) and case["turns"], "turns must be a non-empty list")
     for turn in case["turns"]:
-        _validate_turn(turn, staff)
+        _validate_turn(turn, staff, world)
 
     _check(isinstance(case["sim_replies"], dict), "sim_replies must be an object")
     for key, reply in case["sim_replies"].items():

@@ -1,6 +1,7 @@
 """Run a tool the way a flaky backend would, as listed in an eval case's `faults` field.
 
 A fault is {"tool": name, "kind": kind, "times": 1}; `checkout_first` also takes "booking".
+The tool "llm" stands for the model itself; those faults are applied by the model client, not here.
 """
 
 from agent import db, tools
@@ -14,6 +15,7 @@ KINDS = {
     "bad_schema",  # answers in an unknown shape
     "checkout_first",  # the guest checks out between the agent's read and its write
 }
+LLM_KINDS = {"garbled", "down"}
 
 
 class Toolbox:
@@ -37,10 +39,14 @@ class Toolbox:
         tool, kind, times = fault.get("tool"), fault.get("kind"), fault.get("times", 1)
         if not isinstance(tool, str) or not isinstance(kind, str):
             raise ValueError(f"tool and kind must be text: {fault}")
-        if tool not in tools.REGISTRY or kind not in KINDS:
-            raise ValueError(f"unknown tool or fault kind: {fault}")
         if type(times) is not int or times < 1:
             raise ValueError(f"times must be a whole number from 1: {fault}")
+        if tool == "llm":
+            if kind not in LLM_KINDS or "booking" in fault:
+                raise ValueError(f"the model can only be {sorted(LLM_KINDS)}: {fault}")
+            return
+        if tool not in tools.REGISTRY or kind not in KINDS:
+            raise ValueError(f"unknown tool or fault kind: {fault}")
         if kind == "stale_read" and tool not in tools.READS:
             raise ValueError(f"stale_read only applies to reads: {fault}")
         if kind == "checkout_first" and "booking" not in fault:
