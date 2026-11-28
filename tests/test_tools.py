@@ -153,6 +153,19 @@ def test_checkin_status_with_nothing_blocking(conn):
     assert tools.get_checkin_status(conn, "H1", "GS12001").blocker is None
 
 
+@pytest.mark.parametrize(
+    "booking_id, approved, by",
+    [
+        ("GS12001", False, None),  # nobody has approved it
+        ("GS12002", True, "Ops Lead"),
+        ("GS12004", True, None),  # approved, but nobody recorded who: must never be guessed
+    ],
+)
+def test_checkin_status_says_who_approved_only_when_it_is_recorded(conn, booking_id, approved, by):
+    status = tools.get_checkin_status(conn, "H1", booking_id)
+    assert (status.early_checkin_approved, status.approved_by) == (approved, by)
+
+
 # --- privacy -----------------------------------------------------------------------------------
 
 
@@ -269,7 +282,7 @@ def test_reconcile_a_captured_payment(conn):
 def test_approve_early_checkin(conn):
     tools.approve_early_checkin(conn, "H1", "GS12001", call=call(staff_id="a1", auto=False))
     status = tools.get_checkin_status(conn, "H1", "GS12001")
-    assert (status.early_checkin_approved, status.blocker) == (True, None)
+    assert (status.early_checkin_approved, status.blocker, status.approved_by) == (True, None, "Ops Lead")
 
 
 WRITE_FAILURES = {

@@ -98,7 +98,7 @@ FIXTURES = [
     ("GS11901", "H1", "Om T.", "male", ["103-4"], "pending", 0, {"gateway": "processing"}),
     # One early check-in blocker each.
     ("GS12001", "H1", "Neha L.", "female", ["101-2"], "confirmed", 0, {"early": (0, 0)}),
-    ("GS12002", "H1", "Imran H.", "male", ["101-3"], "confirmed", 0, {"early": (1, 1)}),
+    ("GS12002", "H1", "Imran H.", "male", ["101-3"], "confirmed", 0, {"early": (1, 1), "approved_by": "a1"}),
     (
         "GS12003",
         "H1",
@@ -107,7 +107,7 @@ FIXTURES = [
         ["101-4"],
         "pending",
         0,
-        {"early": (0, 1), "gateway": "processing"},
+        {"early": (0, 1), "approved_by": "a1", "gateway": "processing"},
     ),
     (
         "GS12004",
@@ -271,6 +271,7 @@ def _booking(conn, today, booking_id, hostel_id, name, gender, beds, status, off
         ota_ref=extra.get("ota_ref"),
         early_checkin_date=(today + timedelta(days=early[0])).isoformat() if early else None,
         early_checkin_approved=early[1] if early else 0,
+        early_checkin_approved_by=extra.get("approved_by"),
     )
     for bed in beds:
         db.insert(conn, "booking_beds", booking_id=booking_id, bed_id=f"{hostel_id}-{bed}")

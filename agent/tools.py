@@ -138,6 +138,7 @@ class CheckinStatus:
     early_checkin_date: str | None
     early_checkin_approved: bool
     blocker: str | None
+    approved_by: str | None = None  # the approver's name, only when one is recorded
 
 
 def _mask(value: str) -> str:
@@ -279,6 +280,9 @@ def get_checkin_status(conn, hostel_id: str, booking_id: str) -> CheckinStatus:
     """Why early check-in (or check-in) is not showing: the first thing that blocks it."""
     row = _booking_row(conn, hostel_id, booking_id)
     guest = conn.execute("SELECT id_status FROM guests WHERE id = ?", (row["guest_id"],)).fetchone()
+    approver = conn.execute(
+        "SELECT name FROM staff WHERE id = ?", (row["early_checkin_approved_by"],)
+    ).fetchone()
     return CheckinStatus(
         booking_id,
         row["status"],
@@ -286,6 +290,7 @@ def get_checkin_status(conn, hostel_id: str, booking_id: str) -> CheckinStatus:
         row["early_checkin_date"],
         bool(row["early_checkin_approved"]),
         _checkin_blocker(row, guest["id_status"]),
+        approver["name"] if approver else None,
     )
 
 
@@ -480,8 +485,9 @@ def approve_early_checkin(conn, hostel_id, booking_id, *, call: Call) -> Action:
         if blocker not in ("not_approved", "wrong_date"):
             raise PreconditionFailed(blocker)
         conn.execute(
-            "UPDATE bookings SET early_checkin_date = checkin_date, early_checkin_approved = 1 WHERE id = ?",
-            (booking_id,),
+            "UPDATE bookings SET early_checkin_date = checkin_date, early_checkin_approved = 1, "
+            "early_checkin_approved_by = ? WHERE id = ?",
+            (call.staff_id, booking_id),
         )
         return booking_id, {"booking_id": booking_id, "date": booking["checkin_date"]}, None
 

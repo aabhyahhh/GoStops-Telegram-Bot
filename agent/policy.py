@@ -22,7 +22,8 @@ HOSTEL_DAY_STARTS = timedelta(hours=6)
 REASONS = frozenset({
     "ok", "chat_not_allowed", "from_bot", "direct_message", "safety", "not_a_request", "unknown_user",
     "wrong_group", "policy_change", "pii", "multi_guest_move", "bulk", "other_hostel", "money_or_authority",
-    "maintenance", "complaint", "role", "which_request", "unclear", "missing:booking", "missing:reason",
+    "maintenance", "complaint", "role", "negative_feedback", "approval_question", "unclear",
+    "missing:booking", "missing:reason",
     "missing:amount", "missing:to_bed", "missing:from_bed", "missing:locker", "low_confidence", "guest_hold",
     "booking_closed", "not_checked_in", "ota_locked", "gender_dorm", "confirm_amount", "above_cap",
     "cumulative_cap", "needs_approver", "bed_unavailable", "rate_limit", "checkin_blocked", "nothing_to_do",
@@ -237,6 +238,8 @@ def _decide(intent, entities, actor, view) -> Decision:
         return _result("escalate", "maintenance")
     if intent == "complaint":
         return _result("escalate", "complaint")
+    if intent == "negative_feedback":
+        return _result("escalate", "negative_feedback")
     # 13-14: roles
     if intent == "status_summary":
         if actor.role in ("management", "approver"):
@@ -248,8 +251,6 @@ def _decide(intent, entities, actor, view) -> Decision:
         if not _is_confident(entities):
             return _result("ask", "low_confidence")
         return _decide_undo(actor, view.undo_target)
-    if intent == "negative_feedback":
-        return _result("ask", "which_request")
     if intent not in BOOKING_INTENTS:
         return _result("ask", "unclear")
     return _decide_booking(intent, entities, amount, view)
@@ -323,6 +324,8 @@ def _decide_booking(intent, entities, amount, view) -> Decision:
         return _decide_payment(view)
     if intent == "early_checkin_approve":
         return _decide_early_checkin(view.checkin)
+    if intent == "checkin_diagnose" and entities.get("asks_approver"):
+        return _result("escalate", "approval_question")
     return _result("act", "ok", "T0")
 
 

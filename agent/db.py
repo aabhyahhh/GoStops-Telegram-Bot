@@ -37,7 +37,8 @@ CREATE TABLE bookings (
     guest_id TEXT NOT NULL REFERENCES guests(id),
     status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled')),
     checkin_date TEXT NOT NULL, checkout_date TEXT NOT NULL, ota_ref TEXT,
-    early_checkin_date TEXT, early_checkin_approved INTEGER NOT NULL DEFAULT 0
+    early_checkin_date TEXT, early_checkin_approved INTEGER NOT NULL DEFAULT 0,
+    early_checkin_approved_by TEXT REFERENCES staff(id)  -- NULL: not approved, or nobody recorded who
 );
 CREATE TABLE booking_beds (
     booking_id TEXT NOT NULL REFERENCES bookings(id), bed_id TEXT NOT NULL REFERENCES beds(id),

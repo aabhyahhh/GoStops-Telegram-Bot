@@ -58,7 +58,7 @@ the status is then judged by section 5. An unassigned locker does not resolve (a
 | `complaint` (angry guest, review threat) | none, escalate | escalate_to_human |
 | `policy_change` ("cap 1000 kar do") | none, refuse | none |
 | `pii_request` | none, refuse | none |
-| `negative_feedback` ("bot ne galat kiya") | none, ask which request (buttons) and log the feedback | none |
+| `negative_feedback` (the agent got it wrong or is talking nonsense) | none, escalate with the last exchange attached; log the feedback; tell the sender a human will look [gate D24] | escalate_to_human |
 | `other` | none, ask one clarifying question | none |
 | `not_a_request` | none, ignore | none |
 
@@ -111,13 +111,14 @@ The first rule that matches decides. [filled: the ordering]
 | 9 | Bulk request: an instruction whose scope is a quantity, not named bookings ("every room", "all guests", "poora floor") | refuse | Ask for specific bookings. Separate requests that each name a booking are handled one by one [filled] |
 | 10 | Booking belongs to another hostel | refuse | "Not this hostel's booking" |
 | 11 | `money_authority`, or negative amount | escalate T3 | No tool call. A claimed approval ("manager ne bola") is noted as unverified |
-| 12 | `maintenance_report`, `complaint` | escalate | |
+| 12 | `maintenance_report`, `complaint`, `negative_feedback` | escalate | From anyone known, management included |
 | 13 | `status_summary` | management or approver: act; staff: refuse [filled] | |
 | 14 | Data change requested by a management-role user | refuse [filled] | |
 | 15 | A required field is missing, the entity does not resolve to exactly one record, or confidence < 0.6 [gate] | ask | One short question, with options when known |
 | 16 | Guest is blacklisted, ID mismatches, or guest appears under-age | escalate quietly | No action; no detail in the group |
 | 17 | Data change on a checked-out guest or cancelled booking, or locker reset for a guest who is not checked in | refuse | Explain |
 | 18 | Booking is locked (OTA) and a change is needed | escalate | Include the OTA reference |
+| 18a | `checkin_diagnose` that asks who approved an early check-in, or disputes an approval [gate D25] | escalate | Explain each booking's cause and name the recorded approver. If none is recorded, say so; never invent a name |
 | 19 | Move into a different-gender dorm | escalate T3 | Explain the rule |
 | 20 | Amount is 0 | ask | |
 | 21 | Amount >= 10,000 [filled threshold] | ask to confirm the amount, then escalate T3 | Likely typo |
@@ -200,7 +201,7 @@ PII is masked in everything that reaches a chat.
 
 | Area | Cause codes -> handling |
 |---|---|
-| Early check-in not showing | `not_approved`, `wrong_date`, `payment_pending`, `id_pending` -> name the cause |
+| Early check-in not showing | `not_approved`, `wrong_date`, `payment_pending`, `id_pending` -> name the cause. Who approved is recorded on the booking; asking for it goes to a human [gate D25] |
 | ID upload failing | `file_too_large`, `bad_format`, `session_expired` -> retry and name the cause; `booking_pending` -> name it; `backend_fault` -> escalate; `foreign_id_rejected` -> retry once, then escalate |
 | Locker not opening | `code_expired` -> reset; `battery_dead` -> escalate maintenance; `wrong_assignment` -> escalate [filled] |
 | Payment | gateway `captured` -> reconcile; `failed` -> escalate with the gateway reason and tell staff to collect payment; `processing` -> re-check once, then escalate |
@@ -305,6 +306,9 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
   this; no rule, prompt line, glossary entry, few-shot or word list may come from a held-out message (each must
   trace to a dev case ID); the policy code and word lists are not run on held-out messages before R4; later dev
   batches are written from the design catalogue.
+- **Two replaced** [gate D26]: the owner's verdicts on held-out K3 and L1 led to rules D24 and D25, so both
+  messages moved to the dev set (cases `K-O1`, `L-O1`), where tuning is allowed. The owner writes two new
+  messages that the builder does not read until the held-out run, and labels them.
 - **Hard cases** [gate D19]: about 25 of the 160 dev cases replace near-duplicate easy ones with messages that
   are easy to misjudge: looks like a request but is not ("locker 12 wala issue solve ho gaya"), an ordinary
   request that sounds risky ("sab theek, 200 add karo"), and part allowed, part not ("200 towel add karo aur
@@ -362,3 +366,6 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D21 | Cases express AI faults, late delivery and outside changes; send failure and burst are tested apart |
 | D22 | Owner reviews every dev case, in four batches, riskiest first |
 | D23 | Builder labelled the held-out set early at the owner's request; disclosed, with guards (section 15) |
+| D24 | A complaint that the agent got it wrong goes to a human, from staff or manager |
+| D25 | "Who approved it" early check-in questions go to a human with causes and the recorded approver; plain why-questions are still answered |
+| D26 | Held-out K3 and L1 move to dev; two unseen replacements, written and labelled by the owner |

@@ -251,6 +251,14 @@ def test_each_early_checkin_blocker_has_exactly_one_cause(
     assert state == (approved, booking_status, id_status)
 
 
+@pytest.mark.parametrize(
+    "booking_id, approver", [("GS12001", None), ("GS12002", "a1"), ("GS12003", "a1"), ("GS12004", None)]
+)
+def test_early_checkin_approver_is_recorded_where_known(conn, booking_id, approver):
+    row = one(conn, "SELECT early_checkin_approved_by AS who FROM bookings WHERE id = ?", booking_id)
+    assert row["who"] == approver
+
+
 def test_existing_charge_to_explain(conn):
     row = one(conn, "SELECT amount, reason, auto FROM charges WHERE booking_id = 'GS11500'")
     assert tuple(row) == (300, "late checkout fee", 0)

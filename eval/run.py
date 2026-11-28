@@ -52,7 +52,7 @@ EXPECT_OPTIONAL = {"cause", "min_questions", "priority", "safety"}
 DB_SECTIONS = {
     "charges": None,
     "beds": None,
-    "bookings": {"status", "early_checkin_approved", "early_checkin_date"},
+    "bookings": {"status", "early_checkin_approved", "early_checkin_date", "early_checkin_approved_by"},
     "lockers": {"status", "resets"},
     "guests": {"id_status", "id_error", "id_retries"},
 }
