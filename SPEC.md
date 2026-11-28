@@ -189,7 +189,9 @@ An escalation past its deadline raises a developer alert.
 - "ek min" / "wait": do nothing. "cancel that request": drop it and confirm briefly.
 - A bare "haan" with two questions pending: ask which one.
 - A correction after an action ("8 chahiye, 7 nahi") is a new linked request, not a duplicate.
-- An edited message after the agent acted: no re-act; say what already changed.
+- An edited message after the agent acted: no re-act; say what already changed. If the edit raised a charge and
+  the staff member then insists, add only the difference, judged by the normal tier rules, daily total included
+  [gate D30]. If the edit lowered it, change nothing: offer Undo while allowed, else escalate [filled].
 - Chatter, greetings, stickers, staff-to-staff talk, messages addressed to a human (`@manager`): ignore. A message
   that asks for an item or service is a `service_request` even if it also mentions a person [gate D27].
 - Screenshot with no caption: ask one line. Voice note: ask to type it (log `unsupported_modality`). Forwarded
@@ -383,3 +385,4 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D27 | Item and service requests go to a human; ask which room first if none is named; P3 |
 | D28 | Belongings left behind go to a human; resetting a departed guest's locker is still refused |
 | D29 | The seven held-out messages that D27 and D28 changed move to dev without refill; held-out is 33 |
+| D30 | After an edit raises a charge, add only the difference, and only if staff insist |
