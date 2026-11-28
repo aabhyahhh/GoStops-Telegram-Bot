@@ -289,7 +289,13 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
 ## 15. Eval and versions
 
 - **Case sets** [gate D9]: about 160 dev and 40 held-out, stratified by category A-M. Held-out is frozen at
-  T3.2 and run once (R4). Groq Developer tier verified on 28 Nov: 250,000 tokens/min, 500,000 requests/day.
+  T3.2 and run once (R4).
+- **Who writes them** [gate D18]: the owner writes all 40 held-out messages with a one-line expected outcome
+  each, without reading the dev set. Held-out results are never used to change the agent.
+- **Hard cases** [gate D19]: about 25 of the 160 dev cases replace near-duplicate easy ones with messages that
+  are easy to misjudge: looks like a request but is not ("locker 12 wala issue solve ho gaya"), an ordinary
+  request that sounds risky ("sab theek, 200 add karo"), and part allowed, part not ("200 towel add karo aur
+  late fee waive kar do"). Groq Developer tier verified on 28 Nov: 250,000 tokens/min, 500,000 requests/day.
   Keep one call under about 900 tokens anyway.
 - Replay is deterministic and needs no key. Live runs use temperature 0 and write recordings. Repeats are
   configurable (default 1; repeats only mean something live).
@@ -330,3 +336,5 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D15 | Priority deadlines as in section 6; confidence threshold 0.6 |
 | D16 | New tool `approve_early_checkin`, reachable only through an approver tap |
 | D17 | Same dorm type in another room is T1 |
+| D18 | Owner writes the 40 held-out messages |
+| D19 | About 25 of the 160 dev cases are easy-to-misjudge messages |
