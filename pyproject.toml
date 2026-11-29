@@ -1,6 +1,8 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# The library announces a future type change for retry_after; bot.py already accepts both types.
+filterwarnings = ["ignore:Deprecated since version v22.2"]
 
 [tool.ruff]
 line-length = 110

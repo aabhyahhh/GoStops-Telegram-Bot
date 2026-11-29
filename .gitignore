@@ -1,5 +1,6 @@
 .env
 *.db
+*.lock
 .venv/
 .claude/
 .superpowers/

@@ -118,6 +118,20 @@ def connect(path=":memory:") -> sqlite3.Connection:
     return conn
 
 
+def claim(path) -> sqlite3.Connection | None:
+    """A lock held for as long as the returned connection stays open, or None if someone else holds it.
+
+    SQLite releases it when the process ends, even after a crash.
+    """
+    lock = sqlite3.connect(path, timeout=0, isolation_level=None)
+    try:
+        lock.execute("BEGIN EXCLUSIVE")
+    except sqlite3.OperationalError:
+        lock.close()
+        return None
+    return lock
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
 

@@ -1,0 +1,160 @@
+"""What follows a reply, and what a button press does. Shared by Telegram and the console.
+
+A press never goes through the model, and who may press is checked here in every agent version: buttons
+are the one controlled path to a decision, so they are never part of the baseline's loosened behaviour.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from agent import db, policy, tools
+from agent.replies import say, why
+
+
+@dataclass(frozen=True)
+class FollowUp:
+    request_id: int | None
+    cards: list  # (card id, text) for the ops group
+    undo_action: int | None  # the latest change from this message that can be reversed
+
+
+@dataclass(frozen=True)
+class Pressed:
+    notice: str  # shown only to whoever pressed
+    alert: bool = False
+    post: tuple | None = None  # (chat id, message to reply to, text) for the original thread
+    close: bool = False  # take the buttons off the message that was pressed
+
+
+def follow_up(conn, event) -> FollowUp:
+    rows = [r["id"] for r in conn.execute(
+        "SELECT id FROM requests WHERE update_id = ? AND message_id = ? ORDER BY id",
+        (event.update_id, event.message_id))]  # fmt: skip
+    if not rows:
+        return FollowUp(None, [], None)
+    marks = ", ".join("?" * len(rows))
+    cards = conn.execute(f"SELECT id FROM approvals WHERE request_id IN ({marks}) ORDER BY id", rows)
+    undo = conn.execute(
+        f"SELECT json_extract(result, '$.id') FROM tool_calls WHERE request_id IN ({marks}) "
+        "AND error IS NULL AND json_extract(result, '$.reversible') = 1 ORDER BY id DESC LIMIT 1", rows
+    ).fetchone()  # fmt: skip
+    return FollowUp(rows[-1], [(c["id"], card_text(conn, c["id"])) for c in cards.fetchall()],
+                    undo[0] if undo else None)  # fmt: skip
+
+
+def shorten(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def card_text(conn, card_id: int) -> str:
+    """The escalation package of SPEC section 6, for the ops group."""
+    card = db.decode(conn.execute("SELECT * FROM approvals WHERE id = ?", (card_id,)).fetchone())
+    request = db.get_request(conn, card["request_id"])
+    hostel = conn.execute("SELECT name FROM hostels WHERE id = ?", (request["hostel_id"],)).fetchone()
+    who = conn.execute("SELECT name, role FROM staff WHERE id = ?", (request["staff_id"],)).fetchone()
+    found = [f"{c['name']}: {c['error'] or 'ok'}" for c in request["tool_calls"]
+             if c["name"] != "escalate_to_human"]  # fmt: skip
+    details = ", ".join(f"{k} {v}" for k, v in (card["args"] or {}).items()) or "none given"
+    deadline = datetime.fromisoformat(card["deadline"]).astimezone(policy.IST)
+    return "\n".join([
+        f"Card #{card_id} · {card['priority']} · needs a person",
+        f"Hostel: {hostel['name'] if hostel else 'not a hostel chat'}",
+        f"From: {who['name'] + ' (' + who['role'] + ')' if who else 'someone not in the staff list'}",
+        f"Message: {shorten(request['raw_text'], 1500)}",
+        f"Type: {card['summary'].split(':')[0]}",
+        f"Details: {shorten(details, 700)}",
+        f"Found: {shorten('; '.join(found) or 'nothing looked up', 600)}",
+        "Why: the agent judged that a person has to handle this",
+        "Suggested: handle it, then Approve or Reject",
+        f"Deadline: {deadline:%d %b %H:%M} IST",
+    ])  # fmt: skip
+
+
+def _actor(conn, staff_id) -> policy.Actor:
+    row = conn.execute("SELECT id, role, hostel_id FROM staff WHERE id = ?", (staff_id,)).fetchone()
+    if row is None:
+        return policy.Actor(None, None, None)
+    return policy.Actor(row["id"], row["role"], row["hostel_id"] or "*")
+
+
+def _language(request) -> str:
+    return (request or {}).get("language") or "english"
+
+
+def press(conn, toolbox, staff_id: str, data: str, now: datetime) -> Pressed:
+    """`data` is "<verb>:<number>": approve, reject, undo, up or down."""
+    verb, _, ref = data.partition(":")
+    if not ref.isdecimal() or len(ref) > 12 or verb not in ("approve", "reject", "undo", "up", "down"):
+        return Pressed(say("english", "tap.missing"), alert=True)
+    number = int(ref)
+    if verb in ("up", "down"):
+        request = db.get_request(conn, number)
+        if request is None:
+            return Pressed(say("english", "tap.missing"), alert=True)
+        db.update(conn, "requests", number, feedback=verb)
+        return Pressed(say(_language(request), "tap.thanks"))
+    if verb == "undo":
+        return _undo(conn, toolbox, _actor(conn, staff_id), number, now)
+    return _decide(conn, _actor(conn, staff_id), staff_id, verb, number, now)
+
+
+def _decide(conn, actor, staff_id, verb, card_id, now) -> Pressed:
+    card = conn.execute("SELECT * FROM approvals WHERE id = ?", (card_id,)).fetchone()
+    if card is None:
+        return Pressed(say("english", "tap.missing"), alert=True)
+    request = db.get_request(conn, card["request_id"])
+    language = _language(request)
+    if not policy.may_decide_card(actor):
+        db.log_tool_call(conn, request["id"], "approval_denied", {"by": staff_id, "wanted": verb})
+        return Pressed(say(language, "tap.only_approver"), alert=True)
+    if card["state"] != "pending":
+        return Pressed(say(language, "tap.already"), alert=True)
+    state = "approved" if verb == "approve" else "rejected"
+    db.update(conn, "approvals", card_id, state=state, decided_by=actor.staff_id, decided_at=now.isoformat())
+    return Pressed(say(language, "tap.recorded"), close=True,
+                   post=(request["chat_id"], request["message_id"],
+                         say(language, f"card.{state}")))  # fmt: skip
+
+
+UNDO_REFUSALS = {
+    "undo_expired": "tap.undo_too_late",
+    "not_reversible": "tap.undo_not_possible",
+    "undo_needs_human": "tap.undo_not_possible",
+    "nothing_to_undo": "tap.nothing",
+}  # every other refusal means this person may not undo it
+
+
+def _undo(conn, toolbox, actor, action_id, now) -> Pressed:
+    row = conn.execute(
+        "SELECT a.*, b.hostel_id FROM actions a JOIN bookings b ON b.id = a.booking_id "
+        "WHERE a.id = ? AND a.tool != 'undo_last_action'", (action_id,)).fetchone()  # fmt: skip
+    if row is None:
+        return Pressed(say("english", "tap.missing"), alert=True)
+    asked = conn.execute(
+        "SELECT request_id FROM tool_calls WHERE name = ? AND json_extract(result, '$.id') = ?",
+        (row["tool"], action_id)).fetchone()  # fmt: skip
+    request = db.get_request(conn, asked["request_id"]) if asked else None
+    language = _language(request)
+    target = None
+    if row["undone_at"] is None:
+        age = (now - datetime.fromisoformat(row["created_at"])).total_seconds() / 60
+        target = policy.UndoTarget(
+            row["tool"], bool(row["auto"]), age, row["staff_id"], row["undo"] is not None
+        )
+    view = policy.View(chat="hostel", group_hostel=row["hostel_id"], undo_target=target)
+    verdict = policy.decide("undo", {}, actor, view)
+    if verdict.action != "act":
+        return Pressed(say(language, UNDO_REFUSALS.get(verdict.reason, "tap.undo_not_yours")), alert=True)
+    call = tools.Call(f"button-undo-{action_id}", actor.staff_id, now.isoformat(), auto=True)
+    try:
+        toolbox.call("undo_last_action", row["hostel_id"], action_id=action_id, call=call)
+    except tools.ToolError as error:
+        code = getattr(error, "code", type(error).__name__)
+        return Pressed(say(language, "failed", why=why(language, code)), alert=True)
+    text = say(language, "done.undo_last_action", booking=row["booking_id"])
+    post = None
+    if request:
+        db.log_tool_call(conn, request["id"], "undo_last_action", {"action_id": action_id},
+                         result={"undone_action": action_id})  # fmt: skip
+        post = (request["chat_id"], request["message_id"], text)
+    return Pressed(say(language, "tap.recorded"), post=post, close=True)

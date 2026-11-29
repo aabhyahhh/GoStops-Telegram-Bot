@@ -15,6 +15,7 @@ from agent import db, policy, replies, tools
 from agent.replies import say
 
 DECISIONS = {"ignore", "ask", "act", "confirm", "escalate", "refuse"}
+IST = policy.IST
 
 
 class LLMUnavailable(Exception):
@@ -46,6 +47,7 @@ class Event:
     text: str
     sent_at: datetime
     received_at: datetime
+    chat_id: int | None = None  # where to answer, for adapters that need it (Telegram)
 
 
 @dataclass(frozen=True)
@@ -284,6 +286,11 @@ def user_prompt(*, role: str, kind: str, devanagari: bool, message: str) -> str:
     return f"Sender: {role}. Message type: {kind}. Script: {script}.\n<message>\n{body}\n</message>"
 
 
+def today(now: datetime):
+    """The hostel day (it starts at 06:00), for building a live mock world."""
+    return policy.hostel_day(now)
+
+
 # --- the pipeline: understand, decide, run tools, reply, log --------------------------------------------
 
 VERSIONS = ("v0",)
@@ -341,6 +348,7 @@ class Agent:
         language = "deva" if devanagari else "english"
         row = {"ts": event.received_at.isoformat(), "hostel_id": event.group_hostel, "staff_id": sender,
                "raw_text": event.text, "update_id": event.update_id, "message_id": event.message_id,
+               "chat_id": event.chat_id,
                "agent_version": self.version, "turns": 1, "language": language}  # fmt: skip
         if event.sender == "bot" or event.kind.startswith("tap_"):  # never answer bots; v0 has no cards
             return self._close(db.log_request(self.conn, **row), Reply("ignore"), started)

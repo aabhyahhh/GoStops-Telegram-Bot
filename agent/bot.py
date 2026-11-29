@@ -1,0 +1,228 @@
+"""The Telegram adapter: updates in, the agent's words out. Nothing is decided here.
+
+python -m agent.bot        (needs GROQ_API_KEY, LLM_MODEL, TELEGRAM_BOT_TOKEN and OPS_CHAT_ID in .env)
+"""
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, Update
+from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter
+from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filters
+
+from agent import buttons, core, db
+from agent.replies import say
+from mock import faults, seed
+
+SEND_ATTEMPTS = 3
+LONGEST_MESSAGE = 4000  # Telegram rejects more than 4096 characters
+ROOT = Path(__file__).resolve().parent.parent
+LIVE_DB = ROOT / "gostops-live.db"
+log = logging.getLogger("gostops.bot")
+
+
+def settings(env) -> tuple[str, int]:
+    for name in ("TELEGRAM_BOT_TOKEN", "OPS_CHAT_ID"):
+        if not env.get(name):
+            sys.exit(f"{name} is not set. See .env.example.")
+    return env["TELEGRAM_BOT_TOKEN"], int(env["OPS_CHAT_ID"])
+
+
+def configure_logging() -> None:
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
+    # These log every request URL, and Telegram's URLs contain the bot token.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def report_setup(conn, local_staff: Path, ops_chat: int) -> None:
+    """Say at startup what the bot listens to: a group that is not set up is ignored without a word."""
+    if not local_staff.exists():
+        log.warning(
+            "mock/staff.local.json is missing, so your own Telegram groups and IDs are not set up and "
+            "the bot will ignore them. See README."
+        )
+    groups = conn.execute("SELECT id, chat_id FROM hostels WHERE chat_id IS NOT NULL ORDER BY id")
+    listening = ", ".join(f"{row['id']} {row['chat_id']}" for row in groups)
+    log.info("hostel groups: %s; ops group %s", listening, ops_chat)
+
+
+def _kind(message, edited: bool) -> str | None:
+    """The kind of message, or None for things that are not messages from a person (joins, pins, ...)."""
+    if edited:
+        return "edit"
+    if message.voice or message.audio or message.video_note:
+        return "voice"
+    if message.sticker:
+        return "sticker"
+    if message.forward_origin:
+        return "forward"
+    if message.photo or message.document or message.video:
+        return "photo"
+    return "text" if message.text else None
+
+
+class Adapter:
+    """`send(chat_id, text, reply_to=None, buttons=rows)` does the actual sending."""
+
+    def __init__(self, conn, agent, toolbox, *, ops_chat: int, send, now, sleep=asyncio.sleep):
+        self.conn, self.agent, self.toolbox = conn, agent, toolbox
+        self.ops_chat, self.send, self.now, self.sleep = ops_chat, send, now, sleep
+        self.seen = set()
+
+    def _staff(self, telegram_id: int) -> str:
+        row = self.conn.execute("SELECT id FROM staff WHERE telegram_id = ?", (telegram_id,)).fetchone()
+        return row["id"] if row else "unknown"
+
+    def event_from(self, update: Update) -> core.Event | None:
+        """None for anything the agent must not see: other chats, bots, ops talk, service messages."""
+        message = update.effective_message
+        if message is None or message.from_user is None or message.from_user.is_bot:
+            return None
+        hostel = self.conn.execute("SELECT id FROM hostels WHERE chat_id = ?", (message.chat.id,)).fetchone()
+        private = message.chat.type == "private"
+        if message.chat.id == self.ops_chat or (hostel is None and not private):
+            return None
+        kind = _kind(message, update.edited_message is not None)
+        if kind is None:
+            return None
+        return core.Event(
+            update_id=update.update_id,
+            message_id=message.message_id,
+            chat="hostel" if hostel else "dm",
+            group_hostel=hostel["id"] if hostel else None,
+            sender=self._staff(message.from_user.id),
+            kind=kind,
+            text=message.text or message.caption or "",
+            sent_at=(message.edit_date or message.date).astimezone(core.IST),
+            received_at=self.now(),
+            chat_id=message.chat.id,
+        )
+
+    async def on_message(self, update: Update, context=None) -> None:
+        event = self.event_from(update)
+        if event is None or event.update_id in self.seen:
+            return
+        self.seen.add(event.update_id)
+        try:
+            reply = self.agent.handle(event)
+            after = buttons.follow_up(self.conn, event)
+        except Exception:  # whatever broke, the person who asked must not be left in silence
+            log.exception("could not handle update %s", event.update_id)
+            await self._deliver(event.chat_id, say("english", "error"), reply_to=event.message_id)
+            return
+        if reply.decision != "ignore" and reply.text:
+            rows = [[("Undo", f"undo:{after.undo_action}")]] if after.undo_action else []
+            rows.append([("👍", f"up:{after.request_id}"), ("👎", f"down:{after.request_id}")])
+            await self._deliver(event.chat_id, reply.text, reply_to=event.message_id, rows=rows,
+                                request_id=after.request_id)  # fmt: skip
+        for card_id, text in after.cards:
+            rows = [[("Approve", f"approve:{card_id}"), ("Reject", f"reject:{card_id}")]]
+            await self._deliver(self.ops_chat, text, rows=rows, request_id=after.request_id)
+
+    async def on_button(self, update: Update, context=None) -> None:
+        query = update.callback_query
+        try:
+            sender = self._staff(query.from_user.id)
+            pressed = buttons.press(self.conn, self.toolbox, sender, query.data or "", self.now())
+        except Exception:
+            log.exception("could not handle a button press")
+            await query.answer(say("english", "error"), show_alert=True)
+            return
+        await query.answer(pressed.notice, show_alert=pressed.alert)
+        if pressed.close:
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except (BadRequest, NetworkError):
+                log.warning("could not remove the buttons from a message")
+        if pressed.post:
+            chat, reply_to, text = pressed.post
+            await self._deliver(chat, text, reply_to=reply_to)
+
+    async def _deliver(self, chat_id, text, *, reply_to=None, rows=(), request_id=None) -> bool:
+        """Send, retrying network trouble. A message Telegram rejects is not retried."""
+        text = buttons.shorten(text, LONGEST_MESSAGE)
+        for attempt in range(SEND_ATTEMPTS):
+            try:
+                await self.send(chat_id, text, reply_to=reply_to, buttons=rows)
+                return True
+            except BadRequest as error:  # a subclass of NetworkError, so it has to come first
+                log.error("Telegram rejected a message: %s", error)
+                break
+            except RetryAfter as error:
+                asked = error.retry_after  # seconds today, a timedelta in a later library version
+                wait = asked.total_seconds() if hasattr(asked, "total_seconds") else asked
+            except NetworkError:
+                wait = 2**attempt
+            if attempt < SEND_ATTEMPTS - 1:
+                await self.sleep(wait)
+        log.error("undelivered message to chat %s", chat_id)
+        if request_id is not None:
+            row = self.conn.execute("SELECT flags FROM requests WHERE id = ?", (request_id,)).fetchone()
+            flags = json.loads(row["flags"]) if row["flags"] else []
+            db.update(self.conn, "requests", request_id, flags=[*flags, "undelivered"])
+        return False
+
+
+async def on_error(update, context) -> None:
+    if isinstance(context.error, Conflict):
+        log.error(
+            "Another copy of this bot is already running with the same token, so this one is stopping. "
+            "Make sure only one is started, then start it again."
+        )
+        context.application.stop_running()
+        return
+    log.error("Telegram error", exc_info=context.error)
+
+
+def main() -> None:
+    load_dotenv(ROOT / ".env")
+    configure_logging()
+    token, ops_chat = settings(os.environ)
+    # Taken first: a second copy that rebuilt the database would leave the first unable to write to it.
+    lock = db.claim(LIVE_DB.with_suffix(".lock"))  # held until this process ends
+    if lock is None:
+        sys.exit("Another copy of this bot is already running on this machine. Stop it, then start again.")
+    LIVE_DB.unlink(missing_ok=True)  # the mock world starts fresh every time the bot starts
+    conn = db.connect(LIVE_DB)
+    seed.build(conn, today=core.today(datetime.now(core.IST)), local_staff=seed.LOCAL_STAFF_FILE)
+    report_setup(conn, seed.LOCAL_STAFF_FILE, ops_chat)
+    toolbox = faults.Toolbox(conn)
+    try:
+        agent = core.Agent(conn, toolbox, core.groq_llm(os.environ), os.environ.get("AGENT_VERSION") or "v0")
+    except (core.ConfigError, ValueError) as error:
+        sys.exit(str(error))
+    application = Application.builder().token(token).build()
+
+    async def send(chat_id, text, reply_to=None, buttons=()):
+        keyboard = [
+            [InlineKeyboardButton(label, callback_data=data) for label, data in row] for row in buttons
+        ]
+        await application.bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None,
+            reply_parameters=ReplyParameters(reply_to, allow_sending_without_reply=True)
+            if reply_to
+            else None,
+        )
+
+    adapter = Adapter(conn, agent, toolbox, ops_chat=ops_chat, send=send,
+                      now=lambda: datetime.now(core.IST))  # fmt: skip
+    # Handlers run one at a time, in order: the database and each chat see one message after another.
+    application.add_handler(MessageHandler(filters.ALL, adapter.on_message))
+    application.add_handler(CallbackQueryHandler(adapter.on_button))
+    application.add_error_handler(on_error)
+    log.info("agent %s is listening. Mock data only. Press Ctrl+C to stop.", agent.version)
+    # Messages sent while the bot was off are skipped until it can judge how old they are (v2).
+    application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()
