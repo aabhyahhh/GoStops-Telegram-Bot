@@ -69,6 +69,7 @@ class Reply:
 
 GROQ_URL = "https://api.groq.com/openai/v1"
 RATE_LIMIT_RETRIES, OUTAGE_RETRIES = 5, 2
+UNUSABLE_ANSWER = ("json_validate_failed", "output_parse_failed")  # Groq's error codes
 # Reasoning tokens count against this limit, so it is well above the size of the JSON itself.
 CALL_SETTINGS = {"temperature": 0, "reasoning_effort": "low", "max_completion_tokens": 1500}
 
@@ -108,9 +109,9 @@ def groq_llm(env, *, sdk=None, sleep=time.sleep):
             except openai.AuthenticationError as error:
                 raise ConfigError("Groq rejected GROQ_API_KEY. Check the key in .env.") from error
             except openai.BadRequestError as error:
-                # Groq refuses an answer that breaks the schema; hand it on so it can be repaired.
+                # Groq refuses an answer that is not JSON or breaks the schema; hand it on to be repaired.
                 body = error.body if isinstance(error.body, dict) else {}
-                if body.get("code") != "json_validate_failed":
+                if body.get("code") not in UNUSABLE_ANSWER:
                     raise
                 return {"content": body.get("failed_generation") or "", "prompt_tokens": 0,
                         "completion_tokens": 0}  # fmt: skip

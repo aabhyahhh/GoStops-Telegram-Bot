@@ -175,9 +175,11 @@ def test_an_outage_is_retried_twice_then_reported_as_unavailable(error):
     assert len(sdk.calls) == 3
 
 
-def test_an_answer_groq_rejects_as_bad_json_goes_to_the_repair_path():
+# output_parse_failed: seen live in 2 of 20 calls on 29 Nov, the model's reasoning in place of the JSON.
+@pytest.mark.parametrize("code", ["json_validate_failed", "output_parse_failed"])
+def test_an_answer_groq_rejects_as_bad_json_goes_to_the_repair_path(code):
     rejected = http_error(openai.BadRequestError, 400,
-                          body={"code": "json_validate_failed", "failed_generation": "{oops"})  # fmt: skip
+                          body={"code": code, "failed_generation": "{oops"})  # fmt: skip
     sdk = FakeSDK(rejected, json.dumps(GOOD))
     assert core.understand(client(sdk), "s", "u", SCHEMA) == GOOD
     assert sdk.calls[1]["messages"][2]["content"] == "{oops"
