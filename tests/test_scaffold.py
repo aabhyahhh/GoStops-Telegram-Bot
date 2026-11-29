@@ -7,7 +7,17 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
-@pytest.mark.parametrize("path", [".env", "hostel.db", ".venv/x", ".claude/settings.local.json"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".env",
+        "hostel.db",
+        "gostops-live.lock",
+        "gostops-live.lock-journal",
+        ".venv/x",
+        ".claude/settings.local.json",
+    ],
+)
 def test_secret_and_local_files_are_ignored(path):
     result = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT)
     assert result.returncode == 0, f"{path} is not gitignored"
