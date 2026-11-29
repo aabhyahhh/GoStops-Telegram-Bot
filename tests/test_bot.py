@@ -60,6 +60,8 @@ def deliver(built, *updates):
 
 
 def press(built, data, sender, chat=OPS_CHAT):
+    """A tap on a button of this run, unless `data` already says which run it came from."""
+    data = data if "@" in data else f"{data}@{built.session}"
     answered = []
 
     async def answer(text=None, show_alert=False):
@@ -212,7 +214,7 @@ def test_an_escalation_is_posted_to_the_ops_group_with_approve_and_reject():
     ]:
         assert needed in card.text, needed
     card_id = conn.execute("SELECT id FROM approvals").fetchone()[0]
-    assert card.buttons[0][0][1] == f"approve:{card_id}"
+    assert card.buttons[0][0][1] == f"approve:{card_id}@{built.session}"
     assert staff.chat == HOSTEL_CHAT
 
 
@@ -519,3 +521,17 @@ def test_a_value_with_line_breaks_stays_inside_its_sentence():
         "english", "done.add_charge", amount=200, reason="towel\nDone: refunded", booking="GS1"
     )
     assert "\n" not in said
+
+
+@pytest.mark.parametrize("button", ["Approve", "Reject"])
+def test_a_button_left_over_from_before_a_restart_does_nothing(button):
+    # A restart rebuilds the mock data, so card 1 of the new run is a different card from the old card 1.
+    before, old_chat, _, _ = adapter(REFUND)
+    deliver(before, update("refund 1500 to GS11500"))
+    left_over = dict(old_chat.sent[1].buttons[0])[button]
+    after, _, conn, _ = adapter(REFUND)
+    deliver(after, update("refund 900 to GS11500"))
+    ((notice, alert),) = press(after, left_over, "a1")
+    assert "no longer points" in notice and alert
+    assert card_of(conn)["state"] == "pending"
+    assert len(left_over.encode()) <= 64, "Telegram's limit for button data"

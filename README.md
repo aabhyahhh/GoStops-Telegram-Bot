@@ -64,7 +64,8 @@ question is not yet joined to the question.
 ```
 
 The startup log lists the hostel groups it listens to. It ignores every other group, and it skips messages sent
-while it was off. The mock data is rebuilt on every start.
+while it was off. The mock data is rebuilt on every start, and buttons on messages from an earlier run stop
+working.
 
 ### "Another copy of this bot is already running"
 

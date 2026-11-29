@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -112,6 +113,8 @@ class Adapter:
         self.conn, self.agent, self.toolbox = conn, agent, toolbox
         self.ops_chat, self.send, self.now, self.sleep = ops_chat, send, now, sleep
         self.seen = set()
+        # On every button: a restart rebuilds the data, so an old card 1 must not decide the new card 1.
+        self.session = secrets.token_hex(4)
 
     def _staff(self, telegram_id: int) -> str:
         row = self.conn.execute("SELECT id FROM staff WHERE telegram_id = ?", (telegram_id,)).fetchone()
@@ -165,9 +168,13 @@ class Adapter:
 
     async def on_button(self, update: Update, context=None) -> None:
         query = update.callback_query
+        data, _, session = (query.data or "").rpartition("@")
+        if session != self.session:
+            await query.answer(say("english", "tap.missing"), show_alert=True)
+            return
         try:
             sender = self._staff(query.from_user.id)
-            pressed = buttons.press(self.conn, self.toolbox, sender, query.data or "", self.now())
+            pressed = buttons.press(self.conn, self.toolbox, sender, data, self.now())
         except Exception:
             log.exception("could not handle a button press")
             await query.answer(say("english", "error"), show_alert=True)
@@ -185,6 +192,7 @@ class Adapter:
     async def _deliver(self, chat_id, text, *, reply_to=None, rows=(), request_id=None) -> bool:
         """Send, retrying network trouble. A message Telegram rejects is not retried."""
         text = buttons.shorten(text, LONGEST_MESSAGE)
+        rows = [[(label, f"{data}@{self.session}") for label, data in row] for row in rows]
         for attempt in range(SEND_ATTEMPTS):
             try:
                 await self.send(chat_id, text, reply_to=reply_to, buttons=rows)
