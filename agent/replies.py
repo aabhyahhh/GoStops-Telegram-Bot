@@ -196,4 +196,6 @@ def bed(language: str, bed_id: str) -> str:
 
 
 def say(language: str, key: str, **values) -> str:
+    # A value with line breaks could otherwise write lines of its own into a reply.
+    values = {k: " ".join(v.split()) if isinstance(v, str) else v for k, v in values.items()}
     return TEXT[language][key].format(**values)

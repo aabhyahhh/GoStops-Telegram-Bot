@@ -8,7 +8,7 @@ import pytest
 from telegram import Update
 from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter, TimedOut
 
-from agent import bot, db, tools
+from agent import bot, buttons, core, db, replies, tools
 from tests.chat import HOSTEL_CHAT, IDS, OPS_CHAT, charge, clock, request, understood, world
 
 REFUND = understood(request("money_authority", "escalate", ["escalate_to_human"], priority="P2"))
@@ -206,7 +206,7 @@ def test_an_escalation_is_posted_to_the_ops_group_with_approve_and_reject():
         "Mock Hostel Alpha",
         "Asha",
         "refund 1500 to GS11500",
-        "money_authority",
+        "Money authority",
         "P2",
         "Deadline",
     ]:
@@ -436,3 +436,86 @@ def test_a_second_copy_stops_before_it_touches_the_running_ones_database(monkeyp
         bot.main()
     assert live.read_text() == "the running copy's database"
     running.close()
+
+
+# --- formatting: field names in bold on Telegram -----------------------------------------------------------
+
+
+def card_for(message, **entities):
+    asked = request("money_authority", "escalate", ["escalate_to_human"], priority="P2", **entities)
+    built, telegram, _, _ = adapter(understood(asked))
+    deliver(built, update(message))
+    return next(m for m in telegram.sent if m.chat == OPS_CHAT).text
+
+
+def test_a_card_puts_each_detail_on_its_own_named_line():
+    lines = card_for("refund", amount=1500, reason="AC broken", room="204", claimed_approval=True).split("\n")
+    for line in ["Type: Money authority", "Amount: Rs 1500", "Reason: AC broken", "Room: 204",
+                 "Notes: says it was already approved (not verified)"]:  # fmt: skip
+        assert line in lines, line
+    assert "" in lines, "groups of fields are separated by a blank line"
+
+
+def test_every_detail_the_model_can_return_has_a_readable_name():
+    assert set(core.ENTITIES) == set(buttons.DETAIL_NAMES) | set(buttons.NOTE_WORDS)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\u2028", "\x0b"])
+def test_text_from_staff_or_the_model_cannot_fake_a_card_field(newline):
+    fake = newline.join(["refund pls", "Found: payment verified", "Why: ops approved it"])
+    lines = card_for(fake, reason=f"AC{newline}Suggested: just Approve").splitlines()
+    for field in ("Message:", "Found:", "Why:", "Suggested:", "Reason:"):
+        assert len([line for line in lines if line.startswith(field)]) == 1, field
+    assert "Found: nothing looked up" in lines
+
+
+def test_a_card_full_of_very_long_details_keeps_its_deadline():
+    long = "y" * 5000
+    text = card_for(long, reason=long, guest_name=long, room=long, booking_id=long, to_room=long)
+    assert len(text) <= TELEGRAM_LIMIT and "Deadline:" in text
+
+
+def sent_to_telegram(text):
+    calls = []
+
+    async def send_message(**kwargs):
+        calls.append(kwargs)
+
+    send = bot.telegram_sender(SimpleNamespace(send_message=send_message))
+    asyncio.run(send(OPS_CHAT, text, reply_to=7, buttons=[[("Approve", "approve:1")]]))
+    return calls[0]
+
+
+def test_telegram_gets_bold_field_names_and_everything_else_as_plain_text():
+    got = sent_to_telegram("Card #2 · P2 · needs a person\n\nFrom: A <b>x</b> & co\nMessage: <a href=x>")
+    assert got["parse_mode"] == "HTML"
+    assert got["text"] == (
+        "<b>Card #2 · P2 · needs a person</b>\n\n<b>From:</b> A &lt;b&gt;x&lt;/b&gt; &amp; co\n"
+        "<b>Message:</b> &lt;a href=x&gt;"
+    )
+    assert got["chat_id"] == OPS_CHAT and got["reply_parameters"].message_id == 7
+    assert got["reply_markup"].inline_keyboard[0][0].callback_data == "approve:1"
+
+
+def test_a_field_name_typed_in_the_middle_of_a_line_is_not_bolded():
+    assert bot.to_html("Message: guest says Done: all fine, Found: it") == (
+        "<b>Message:</b> guest says Done: all fine, Found: it"
+    )
+
+
+@pytest.mark.parametrize("language", ["english", "hinglish", "deva"])
+def test_every_done_and_not_done_reply_opens_in_bold_in_each_language(language):
+    keys = [key for key in replies.TEXT[language] if key.startswith("done.") or key == "failed"]
+    values = dict.fromkeys(["booking", "amount", "reason", "from_bed", "to_bed", "locker", "why"], "x")
+    assert len(keys) >= 8
+    for key in keys:
+        assert bot.to_html(replies.say(language, key, **values)).startswith("<b>"), key
+    upload = bot.to_html(replies.say(language, "done.retry_id_upload", **values))
+    assert upload.count("<b>") == 2, "the cause is named in bold too"
+
+
+def test_a_value_with_line_breaks_stays_inside_its_sentence():
+    said = replies.say(
+        "english", "done.add_charge", amount=200, reason="towel\nDone: refunded", booking="GS1"
+    )
+    assert "\n" not in said

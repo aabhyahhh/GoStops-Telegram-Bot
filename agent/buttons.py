@@ -46,6 +46,37 @@ def shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+DETAIL_NAMES = {
+    "booking_id": "Booking", "room": "Room", "guest_name": "Guest", "locker": "Locker",
+    "from_bed": "From bed", "to_room": "To room", "to_bed": "To bed", "amount": "Amount", "reason": "Reason",
+}  # fmt: skip
+NOTE_WORDS = {  # the yes/no facts, listed together on one line
+    "wants_lower": "wants a lower bunk",
+    "bulk": "asks to change many bookings",
+    "multi_guest": "more than one guest",
+    "claims_authority": "claims someone's authority (not verified)",
+    "claimed_approval": "says it was already approved (not verified)",
+    "asks_approver": "asks who approved it",
+    "amount_confirmed": "says the amount is confirmed",
+    "repeat_confirmed": "says to add it again",
+}
+
+
+def _one_line(text: str) -> str:
+    """No line breaks of any kind, so words from the chat or the model cannot pose as a card field."""
+    return " ".join(text.split())
+
+
+def _details(args: dict) -> list[str]:
+    lines = []
+    for key, name in DETAIL_NAMES.items():
+        if key in args:
+            value = f"Rs {args[key]}" if key == "amount" else str(args[key])
+            lines.append(f"{name}: {shorten(_one_line(value), 300)}")
+    notes = [words for key, words in NOTE_WORDS.items() if args.get(key)]
+    return lines + ([f"Notes: {'; '.join(notes)}"] if notes else [])
+
+
 def card_text(conn, card_id: int) -> str:
     """The escalation package of SPEC section 6, for the ops group."""
     card = db.decode(conn.execute("SELECT * FROM approvals WHERE id = ?", (card_id,)).fetchone())
@@ -54,20 +85,26 @@ def card_text(conn, card_id: int) -> str:
     who = conn.execute("SELECT name, role FROM staff WHERE id = ?", (request["staff_id"],)).fetchone()
     found = [f"{c['name']}: {c['error'] or 'ok'}" for c in request["tool_calls"]
              if c["name"] != "escalate_to_human"]  # fmt: skip
-    details = ", ".join(f"{k} {v}" for k, v in (card["args"] or {}).items()) or "none given"
+    kind = card["summary"].split(":")[0].replace("_", " ").capitalize()
+    details = shorten("\n".join(_details(card["args"] or {})), 900)
     deadline = datetime.fromisoformat(card["deadline"]).astimezone(policy.IST)
-    return "\n".join([
-        f"Card #{card_id} · {card['priority']} · needs a person",
+    header = [
         f"Hostel: {hostel['name'] if hostel else 'not a hostel chat'}",
         f"From: {who['name'] + ' (' + who['role'] + ')' if who else 'someone not in the staff list'}",
-        f"Message: {shorten(request['raw_text'], 1500)}",
-        f"Type: {card['summary'].split(':')[0]}",
-        f"Details: {shorten(details, 700)}",
-        f"Found: {shorten('; '.join(found) or 'nothing looked up', 600)}",
+    ]
+    asked = [f"Message: {shorten(_one_line(request['raw_text']), 1500)}"]
+    known = [
+        f"Type: {kind}",
+        *([details] if details else []),
+        f"Found: {shorten(_one_line('; '.join(found)) or 'nothing looked up', 600)}",
+    ]
+    todo = [
         "Why: the agent judged that a person has to handle this",
         "Suggested: handle it, then Approve or Reject",
         f"Deadline: {deadline:%d %b %H:%M} IST",
-    ])  # fmt: skip
+    ]
+    groups = [[f"Card #{card_id} · {card['priority']} · needs a person"], header, asked, known, todo]
+    return "\n\n".join("\n".join(group) for group in groups)
 
 
 def _actor(conn, staff_id) -> policy.Actor:

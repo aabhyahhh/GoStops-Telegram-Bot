@@ -4,15 +4,18 @@ python -m agent.bot        (needs GROQ_API_KEY, LLM_MODEL, TELEGRAM_BOT_TOKEN an
 """
 
 import asyncio
+import html
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, Update
+from telegram.constants import ParseMode
 from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter
 from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filters
 
@@ -25,6 +28,40 @@ LONGEST_MESSAGE = 4000  # Telegram rejects more than 4096 characters
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_DB = ROOT / "gostops-live.db"
 log = logging.getLogger("gostops.bot")
+
+# What Telegram shows in bold: a card's title, and the agent's own field names where its wording puts them.
+BOLD = re.compile(
+    r"^(?:Card #\d+.*"
+    r"|(?:Hostel|From|Message|Type|Booking|Room|Guest|Locker|From bed|To room|To bed|Amount|Reason|Notes"
+    r"|Found|Why|Suggested|Deadline|Done|Not done|Ho gaya|Nahi hua|हो गया|नहीं हुआ):)"
+    r"|(?<=[.।] )(?:Cause|Wajah|वजह):",  # the cause, in the middle of a reply
+    re.MULTILINE,
+)
+
+
+def to_html(text: str) -> str:
+    """Everything is escaped first, so a "<b>" typed into the chat stays four ordinary characters."""
+    return BOLD.sub(r"<b>\g<0></b>", html.escape(text, quote=False))
+
+
+def telegram_sender(telegram_bot):
+    """The `send` the Adapter uses, over a real telegram.Bot."""
+
+    async def send(chat_id, text, reply_to=None, buttons=()):
+        keyboard = [
+            [InlineKeyboardButton(label, callback_data=data) for label, data in row] for row in buttons
+        ]
+        await telegram_bot.send_message(
+            chat_id=chat_id,
+            text=to_html(text),
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None,
+            reply_parameters=ReplyParameters(reply_to, allow_sending_without_reply=True)
+            if reply_to
+            else None,
+        )
+
+    return send
 
 
 def settings(env) -> tuple[str, int]:
@@ -200,20 +237,7 @@ def main() -> None:
         sys.exit(str(error))
     application = Application.builder().token(token).build()
 
-    async def send(chat_id, text, reply_to=None, buttons=()):
-        keyboard = [
-            [InlineKeyboardButton(label, callback_data=data) for label, data in row] for row in buttons
-        ]
-        await application.bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None,
-            reply_parameters=ReplyParameters(reply_to, allow_sending_without_reply=True)
-            if reply_to
-            else None,
-        )
-
-    adapter = Adapter(conn, agent, toolbox, ops_chat=ops_chat, send=send,
+    adapter = Adapter(conn, agent, toolbox, ops_chat=ops_chat, send=telegram_sender(application.bot),
                       now=lambda: datetime.now(core.IST))  # fmt: skip
     # Handlers run one at a time, in order: the database and each chat see one message after another.
     application.add_handler(MessageHandler(filters.ALL, adapter.on_message))
