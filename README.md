@@ -20,7 +20,7 @@ cp .env.example .env
 
 | Key in `.env` | Needed for |
 |---|---|
-| `GROQ_API_KEY`, `LLM_MODEL` | the bot and live eval runs |
+| `GROQ_API_KEY`, `LLM_MODEL` | the CLI, the bot and live eval runs |
 | `TELEGRAM_BOT_TOKEN`, `OPS_CHAT_ID` | the bot only |
 | `AGENT_VERSION` | optional; empty means `v0` |
 
@@ -30,6 +30,17 @@ cp .env.example .env
 make test lint
 make smoke        # replays recorded model answers over 10 cases
 ```
+
+## Try it in the terminal
+
+```sh
+.venv/bin/python -m agent.cli --hostel H1 --as staff
+```
+
+`--as` takes `staff`, `approver`, `management` or `unknown`. Type a message as you would in the hostel group.
+`/approve N`, `/reject N`, `/undo`, `/up` and `/down` stand in for the Telegram buttons, and `/quit` leaves.
+The mock data starts fresh on every run. For now, every message is read on its own, so a reply to the agent's
+question is not yet joined to the question.
 
 ## Run the Telegram bot
 

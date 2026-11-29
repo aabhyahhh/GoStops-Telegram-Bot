@@ -1,0 +1,101 @@
+"""A console chat with the same agent, for trying it without Telegram.
+
+python -m agent.cli --hostel H1 --as staff
+"""
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+
+from dotenv import load_dotenv
+
+from agent import buttons, core, db
+from mock import faults, seed
+
+HELP = ("Type a message as you would in the hostel group. Commands: /approve N, /reject N, /undo, /up, "
+        "/down, /help, /quit")  # fmt: skip
+ROLES = ("staff", "approver", "management", "unknown")
+
+
+def chat(lines, out, conn, agent, toolbox, *, hostel: str, sender: str, now) -> None:
+    """Each line is a message or a command. Replies and ops cards are printed to `out`."""
+    count, last_request, last_undo = 0, None, None
+
+    def say_(text):
+        print(text, file=out, flush=True)
+
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        if text == "/quit":
+            return
+        if text.startswith("/"):
+            command, _, number = text[1:].partition(" ")
+            data = {"approve": f"approve:{number}", "reject": f"reject:{number}", "undo": f"undo:{last_undo}",
+                    "up": f"up:{last_request}", "down": f"down:{last_request}"}.get(command)  # fmt: skip
+            if data is None:
+                say_(HELP)
+                continue
+            pressed = buttons.press(conn, toolbox, sender, data, now())
+            say_(f"({pressed.notice})")
+            if pressed.post:
+                say_(f"agent, in the thread: {pressed.post[2]}")
+            continue
+        count += 1
+        event = core.Event(count, count, "hostel", hostel, sender, "text", text, now(), now())
+        try:
+            reply = agent.handle(event)
+            after = buttons.follow_up(conn, event)
+        except Exception as error:  # keep the conversation open, and say what broke
+            say_(f"error: {type(error).__name__}: {error}")
+            continue
+        last_request, last_undo = after.request_id, after.undo_action or last_undo
+        say_(f"agent [{reply.decision}]: {reply.text}" if reply.decision != "ignore" else "agent: (no reply)")
+        for card_id, card in after.cards:
+            say_(f"--- posted to the ops group ---\n{card}\n(/approve {card_id} or /reject {card_id})")
+        if after.undo_action:
+            say_("(/undo to reverse that change)")
+
+
+def _sender(hostel: str, role: str) -> str:
+    if role == "unknown":
+        return "unknown"
+    for person in json.loads(seed.STAFF_FILE.read_text())["staff"]:
+        if person["role"] == role and person["hostel"] in (hostel, "*"):
+            return person["id"]
+    sys.exit(f"the mock staff list has no {role} for {hostel}")
+
+
+def _typed():
+    while True:
+        try:
+            yield input("you> " if sys.stdin.isatty() else "")
+        except (EOFError, KeyboardInterrupt):
+            return
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Chat with the hostel ops agent over mock data.")
+    parser.add_argument("--hostel", choices=sorted(seed.HOSTELS), default="H1")
+    parser.add_argument("--as", dest="role", choices=ROLES, default="staff", help="who you are")
+    args = parser.parse_args()
+    sender = _sender(args.hostel, args.role)
+    load_dotenv()
+    conn = db.connect()
+    seed.build(conn, today=core.today(datetime.now(core.IST)))
+    toolbox = faults.Toolbox(conn)
+    try:
+        agent = core.Agent(conn, toolbox, core.groq_llm(os.environ), os.environ.get("AGENT_VERSION") or "v0")
+    except (core.ConfigError, ValueError) as error:
+        sys.exit(str(error))
+    print(f"{seed.HOSTELS[args.hostel]} (mock data, fresh each run). You are {args.role}. "
+          f"Agent {agent.version}.\n{HELP}", flush=True)  # fmt: skip
+    chat(_typed(), sys.stdout, conn, agent, toolbox, hostel=args.hostel, sender=sender,
+         now=lambda: datetime.now(core.IST))  # fmt: skip
+
+
+if __name__ == "__main__":
+    main()
