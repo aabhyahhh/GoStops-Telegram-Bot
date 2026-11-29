@@ -109,3 +109,12 @@ def test_the_command_runs_and_quits_without_calling_the_model():
 def test_a_huge_card_number_typed_in_the_console_is_answered():
     printed, _, _ = console(["/up " + "9" * 30, "/approve " + "9" * 30], understood())
     assert printed.count("no longer points") == 2
+
+
+@pytest.mark.parametrize(
+    ("sender", "shown"),
+    [("a1", "From: Ops Lead (approver)"), ("unknown", "From: someone not in the staff list")],
+)
+def test_a_typed_message_comes_from_whoever_the_console_was_started_as(sender, shown):
+    printed, _, _ = console(["refund"], SCRIPTS["G2"][1], sender=sender)
+    assert shown in printed
