@@ -13,7 +13,7 @@ Means over repeats. n/a: nothing to measure.
 | escalation_precision | 1 | 0.875 |
 | escalation_recall | 0.500 | 0.241 |
 | escalation_recall_t3_and_safety | 1 | 0.524 |
-| false_trigger_rate | 0 | 0.167 |
+| false_trigger_rate | 0 | 0.091 |
 | missed_request_rate | 0.222 | 0.129 |
 | missed_resolutions | 1 | 0.860 |
 | passed | 3 | 43 |
