@@ -547,7 +547,10 @@ class _AlwaysActs:
 
 STUBS = {"oracle": _Oracle, "ignore": _AlwaysIgnores, "act": _AlwaysActs}
 # The agent under test. It is built without the case: it sees only what a real chat would show it.
-AGENTS = STUBS | {"v0": lambda conn, toolbox, llm: core.Agent(conn, toolbox, llm, "v0")}
+AGENTS = STUBS | {
+    version: lambda conn, toolbox, llm, version=version: core.Agent(conn, toolbox, llm, version)
+    for version in core.VERSIONS
+}
 RECORDINGS = Path(__file__).resolve().parent / "recordings"
 
 

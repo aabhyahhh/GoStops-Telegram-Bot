@@ -12,7 +12,7 @@ from pathlib import Path
 
 import openai
 
-from agent import db, logs, policy, replies, tools
+from agent import db, logs, policy, replies, tools, verify
 from agent.replies import say
 
 log = logging.getLogger("gostops.agent")
@@ -310,7 +310,9 @@ def today(now: datetime):
 
 # --- the pipeline: understand, decide, run tools, reply, log --------------------------------------------
 
-VERSIONS = ("v0",)
+# One code path; a version is the set of parts that are switched on (SPEC section 15).
+VERSIONS = {"v0": frozenset(), "v1": frozenset({"verify"})}
+PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 STRICTEST_FIRST = ("escalate", "confirm", "refuse", "ask", "act", "ignore")
 OUTCOMES = {
@@ -332,6 +334,14 @@ class _NeedToAsk(Exception):
         self.what = what
 
 
+class _Unconfirmed(Exception):
+    """A change was made, or was said to be, but a fresh read does not show it."""
+
+    def __init__(self, booking: str):
+        super().__init__(booking)
+        self.booking = booking
+
+
 def combine(parts: list[Reply]) -> Reply:
     """One reply for a message with several requests: the strictest decision, the most urgent priority."""
     lead = min(parts, key=lambda r: STRICTEST_FIRST.index(r.decision))
@@ -350,12 +360,18 @@ class Agent:
 
     No policy gate, no read-back, no duplicate check, a fresh idempotency key every time. Each tool still
     checks its own preconditions, as any real API would.
+
+    v1 adds, so far: "verify", a read-back before anything is called done. `without` switches parts off,
+    to show that the tests and cases depend on them.
     """
 
-    def __init__(self, conn, toolbox, llm, version: str = "v0"):
+    def __init__(self, conn, toolbox, llm, version: str = "v0", *, without=()):
         if version not in VERSIONS:
             raise ValueError(f"unknown agent version {version!r}; known: {', '.join(VERSIONS)}")
+        if unknown := set(without) - PARTS:
+            raise ValueError(f"no part called {', '.join(sorted(unknown))}; there is: {', '.join(PARTS)}")
         self.conn, self.toolbox, self.llm, self.version = conn, toolbox, llm, version
+        self.on = VERSIONS[version] - set(without)
 
     def handle(self, event: Event) -> Reply:
         started = time.monotonic()
@@ -441,6 +457,10 @@ class Agent:
                 lines.append(say(language, f"ask.{need.what}"))
                 reply = Reply("ask", text="\n".join(lines), asked=need.what, cause=cause, claims_done=done)
                 return self._close(request_id, reply, started)
+            except _Unconfirmed as unseen:
+                lines.append(say(language, "unconfirmed", booking=unseen.booking))
+                escalate, wanted = True, wanted | {"priority": "P2"}
+                break
             except tools.ToolError as error:
                 code = getattr(error, "code", type(error).__name__)
                 cause = cause or FAILURE_CAUSES.get(code, code)
@@ -500,6 +520,29 @@ class Agent:
             raise _NeedToAsk("booking")
         return matches[0].id
 
+    def _write(self, request_id, hostel, name, *args, **kwargs):
+        """Make one change. With "verify" on, return only if a fresh read shows it."""
+        action = self._tool(request_id, name, hostel, *args, **kwargs)
+        if "verify" in self.on:
+            self._read_back(request_id, hostel, name, action)
+        return action
+
+    def _read_back(self, request_id, hostel, name, action):
+        row = self.conn.execute("SELECT MAX(id) FROM tool_calls WHERE request_id = ? AND name = ?",
+                                (request_id, name)).fetchone()[0]  # fmt: skip
+        booking_id = action.result["booking_id"]
+        try:
+            seen = self._tool(request_id, verify.read_with(name), hostel, booking_id)
+            confirmed = verify.shows(name, action.result, seen)
+        except tools.ToolError:
+            confirmed = False
+        db.update(self.conn, "tool_calls", row, verified=confirmed)
+        if not confirmed:
+            log.warning("req #%s %s on %s could not be read back: not saying done", request_id, name,
+                        booking_id)  # fmt: skip
+            raise _Unconfirmed(booking_id)
+        log.info("req #%s %s on %s read back and confirmed", request_id, name, booking_id)
+
     def _use(self, name, request_id, event, wanted, call, language):
         """Run one tool the model asked for. Returns (sentence for the reply, cause, whether data changed)."""
         entities, hostel = wanted["entities"], event.group_hostel
@@ -512,7 +555,7 @@ class Agent:
             self._tool(request_id, name, hostel, **{k: v for k, v in clues.items() if v is not None})
             return "", None, False
         if name == "undo_last_action":
-            action = self._tool(request_id, name, hostel, booking_id=entities["booking_id"], call=call)
+            action = self._write(request_id, hostel, name, booking_id=entities["booking_id"], call=call)
             return say(language, "done.undo_last_action", booking=action.booking_id), None, True
         if name == "reset_locker":
             number = entities["locker"]
@@ -524,7 +567,7 @@ class Agent:
                 number = booking.lockers[0].number
             holders = self._tool(request_id, "find_booking", hostel, locker=number)
             before = next((k.status for b in holders for k in b.lockers if k.number == number), None)
-            self._tool(request_id, name, hostel, number, call=call)
+            self._write(request_id, hostel, name, number, call=call)
             return say(language, "done.reset_locker", locker=number), None if before == "ok" else before, True
 
         booking_id = self._which_booking(request_id, hostel, entities)
@@ -555,23 +598,22 @@ class Agent:
             )
             room = entities["to_room"] or (source.room if source else "")
             from_bed = None if named is None or source is None else f"{hostel}-{source.room}-{named}"
-            action = self._tool(request_id, name, hostel, booking_id, f"{hostel}-{room}-{entities['to_bed']}",
-                                from_bed=from_bed, call=call)  # fmt: skip
+            target = f"{hostel}-{room}-{entities['to_bed']}"
+            action = self._write(request_id, hostel, name, booking_id, target, from_bed=from_bed, call=call)
             return say(language, "done.move_bed", booking=booking_id,
                        from_bed=replies.bed(language, action.result["from_bed"]),
                        to_bed=replies.bed(language, action.result["to_bed"])), None, True  # fmt: skip
         if name == "add_charge":
-            self._tool(
-                request_id, name, hostel, booking_id, entities["amount"], entities["reason"], call=call
-            )
-            line = say(language, "done.add_charge", booking=booking_id, amount=entities["amount"],
-                       reason=entities["reason"])  # fmt: skip
+            made = self._write(request_id, hostel, name, booking_id, entities["amount"], entities["reason"],
+                               call=call).result  # fmt: skip
+            line = say(language, "done.add_charge", booking=booking_id, amount=made["amount"],
+                       reason=made["reason"])  # fmt: skip
             return line, None, True
         if name == "retry_id_upload":
-            result = self._tool(request_id, name, hostel, booking_id, call=call).result
+            result = self._write(request_id, hostel, name, booking_id, call=call).result
             key = "done.retry_id_upload" if result["cleared"] else "still_failing"
             line = say(language, key, booking=booking_id, why=replies.why(language, result["cause"]))
             return line, result["cause"], result["cleared"]
-        self._tool(request_id, name, hostel, booking_id, call=call)  # reconcile, approve early check-in
+        self._write(request_id, hostel, name, booking_id, call=call)  # reconcile, approve early check-in
         cause = "captured" if name == "reconcile_payment" else None
         return say(language, f"done.{name}", booking=booking_id), cause, True
