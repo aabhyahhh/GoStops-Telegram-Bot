@@ -551,7 +551,7 @@ class Agent:
         return self._close(request_id, reply, started, outcome="failed" if failed else None)
 
     def _escalate(self, request_id, event, intent, entities, priority, **card):
-        """Post a card. `card` may add the gate's tool, tier and snapshot."""
+        """Post a card and return its ID. `card` may add the gate's tool, tier and snapshot."""
         raised = event.received_at
         card_id = db.insert(self.conn, "approvals", request_id=request_id, priority=priority,
                             created_at=raised.isoformat(), summary=f"{intent}: {event.text}",
@@ -559,6 +559,7 @@ class Agent:
                             deadline=policy.deadline(priority, raised).isoformat(), **card)  # fmt: skip
         db.log_tool_call(self.conn, request_id, "escalate_to_human", {"intent": intent, "priority": priority})
         log.info("req #%s card #%s raised for the ops group: %s %s", request_id, card_id, priority, intent)
+        return card_id
 
     def _tool(self, request_id, name, /, *args, **kwargs):  # positional-only: find_booking takes `name=`
         """Every tool call goes through here, so every one is logged, failed ones included."""

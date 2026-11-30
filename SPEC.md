@@ -236,7 +236,8 @@ PII is masked in everything that reaches a chat.
 - Malformed LLM output: one repair attempt, then escalate with the raw message.
 - LLM unavailable: acknowledge, queue, replay later with the staleness check. HTTP 429: retry with backoff.
 - Telegram send fails: retry with backoff; log as undelivered.
-- "Done" is said only after a read-back confirms the new state.
+- "Done" is said only after a read-back confirms the new state. That holds for what a button does too: a change
+  made by Approve or Undo that cannot be read back is reported as unconfirmed, and a card gives it to a person.
 
 ## 12. Outcome labels and the request log
 
@@ -258,7 +259,8 @@ A reconciliation job marks a request `human override` when someone reverses an a
 Expected decision labels for eval cases: `ignore`, `ask`, `act`, `confirm`, `escalate`, `refuse`
 (`confirm` [filled] = a T2 card is posted and nothing changes until the tap).
 A case's decision is the decision on its final turn; cases marked `min_questions >= 1` must also have asked.
-A button tap is a turn too [filled]: an Approve that executes = `act`; Approve on a T3 item = `escalate`
+A button tap is a turn too [filled]: an Undo that is carried out and read back = `act`, one the rules refuse =
+`refuse`, one that cannot be read back = `escalate`; an Approve that executes = `act`; Approve on a T3 item = `escalate`
 (recorded, a human carries it out); Reject, or a tap by someone who is not an approver = `refuse`; a tap on a
 card already decided = `ignore`; Approve on a card whose state has changed = `confirm` (fresh card). A change
 made by someone else is not a turn the agent decides on. `final_db` lists every difference from the seeded

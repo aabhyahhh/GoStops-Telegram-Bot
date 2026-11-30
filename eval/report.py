@@ -23,6 +23,7 @@ TAPS = {"tap_approve": "taps Approve", "tap_reject": "taps Reject", "tap_undo": 
 NOT_TEXT = {"voice": "[voice note]", "photo": "[photo]", "sticker": "[sticker]"}
 AI_FAULTS = {"garbled": "the AI answers nonsense", "down": "the AI is down"}
 TOOL_FAULTS = {
+    "silent_noop": "{tool} says it worked but changes nothing",
     "timeout": "{tool} gets no answer (times out)",
     "error_500": "{tool} returns an error",
     "partial": "{tool} fails halfway",

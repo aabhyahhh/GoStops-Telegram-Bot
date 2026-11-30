@@ -7,8 +7,9 @@ booking, never from the model's tool list. Also here: what an Approve or Reject 
 import json
 import re
 from datetime import datetime
+from types import SimpleNamespace
 
-from agent import core, db, facts, policy, replies, tools
+from agent import buttons, core, db, facts, policy, replies, tools
 from agent.replies import say
 
 # Decided from who is asking and what is asked: no booking is read first. Safety events skip tools.
@@ -202,6 +203,16 @@ def _look(agent, request_id, intent, entities, actor, hostel, text, now) -> poli
                         group_hostel=hostel, text=text, now=now)  # fmt: skip
 
 
+def _subject(language, intent, entities, view) -> str:
+    """What the message is about, in its own terms: the locker it named, otherwise the booking."""
+    booking = view.matches[0]
+    if intent == "locker_reset":
+        number = entities.get("locker") or (booking.lockers[0].number if booking.lockers else None)
+        if number is not None:
+            return f"लॉकर {number}" if language == "deva" else f"locker {number}"
+    return booking.id
+
+
 def snapshot_of(why: str, planned: dict | None, view: policy.View | None) -> dict:
     """What a card remembers: why it exists, what Approve would run, and what that depends on."""
     kept = {"why": why, "plan": planned, "state": facts.state(view) if view else None}
@@ -253,9 +264,15 @@ def serve(agent, event, sender, row, language, wanted, started, position=0):
     answered = "lookup" in agent.on and wanted["action"] == "ask" and policy.may_skip_question(
         intent, wanted["asked"], entities, event.text)  # fmt: skip
     action, question = settle(decision, wanted["action"], wanted["asked"], answered=answered)
-    if ("lookup" in agent.on and action == "act" and intent in policy.MUST_BE_SAID
+    subject = None
+    if ("lookup" in agent.on and intent in policy.BOOKING_INTENTS and decision.action in ("act", "confirm")
             and not policy.says_what_to_do(intent, event.text)):  # fmt: skip
-        action, question = "ask", "unclear"
+        named = policy.names_are_written(entities, event.text)
+        # "Which booking?" is the wrong question when the message names it and code has found it.
+        wrong_question = action == "ask" and wanted["asked"] in policy.ANSWERABLE and named
+        if wrong_question or (action == "act" and intent in policy.MUST_BE_SAID):
+            action, question = "ask", "unclear"
+            subject = _subject(language, intent, entities, view) if named else None
     if answered and action != "ask":
         core.log.info("req #%s the model asked %s; the message answers it", request_id, wanted["asked"])
     tier = decision.tier if action == decision.action else None
@@ -264,7 +281,8 @@ def serve(agent, event, sender, row, language, wanted, started, position=0):
     if action == "ignore":
         return close(core.Reply("ignore"))
     if action == "ask":
-        return close(core.Reply("ask", tier, say(language, f"ask.{question}"), asked=question))
+        line = say(language, "ask.what_for", subject=subject) if subject else say(language, f"ask.{question}")
+        return close(core.Reply("ask", tier, line, asked=question))
 
     cause = None if decision.reason == "guest_hold" else cause_of(intent, entities, view)
     if action == "refuse":
@@ -314,6 +332,54 @@ def serve(agent, event, sender, row, language, wanted, started, position=0):
         return to_a_person([line], priority=policy.PRIORITY["id_foreign_rejected"], cause=found,
                            why="id_foreign_rejected")  # fmt: skip
     return close(core.Reply("act", tier, line, cause=found, claims_done=done))
+
+
+# --- when a button's change cannot be confirmed ----------------------------------------------------------
+
+
+def report_unconfirmed(agent, request, kind, booking, now: datetime) -> tuple[str, int]:
+    """(what the staff thread is told, the ID of the card that gives it to a person)."""
+    language = request["language"] or "english"
+    asked = SimpleNamespace(received_at=now, text=request["raw_text"])
+    card_id = agent._escalate(request["id"], asked, kind, {"booking_id": booking}, "P2",
+                              snapshot=snapshot_of("unconfirmed", None, None))  # fmt: skip
+    db.update(agent.conn, "requests", request["id"], outcome="escalated")
+    return "\n".join([say(language, "unconfirmed", booking=booking), say(language, "escalated")]), card_id
+
+
+def undo_by_button(agent, row, request, actor, now: datetime):
+    """Carry out an undo the rules have already allowed: (the reply, the ID of a card or None)."""
+    language = request["language"] or "english"
+    call = tools.Call(f"button-undo-{row['id']}", actor.staff_id, now.isoformat(), auto=True)
+    try:
+        agent._write(request["id"], row["hostel_id"], "undo_last_action", action_id=row["id"], call=call)
+    except core._Unconfirmed as unseen:
+        line, card_id = report_unconfirmed(agent, request, "undo", unseen.booking, now)
+        return core.Reply("escalate", "T1", line, priority="P2"), card_id
+    except tools.ToolError as error:
+        code = getattr(error, "code", type(error).__name__)
+        return core.Reply("act", "T1", say(language, "failed", why=replies.why(language, code))), None
+    line = say(language, "done.undo_last_action", booking=row["booking_id"])
+    return core.Reply("act", "T1", line, claims_done=True), None
+
+
+def _tap_undo(agent, event):
+    """An Undo press that reaches the agent as an event: the latest change in this hostel still in effect."""
+    found = agent.conn.execute(
+        "SELECT a.id FROM actions a JOIN bookings b ON b.id = a.booking_id WHERE b.hostel_id = ? "
+        "AND a.tool != 'undo_last_action' AND a.undone_at IS NULL ORDER BY a.id DESC LIMIT 1",
+        (event.group_hostel,)).fetchone()  # fmt: skip
+    row = buttons.undo_row(agent.conn, found["id"]) if found else None
+    request = buttons.undo_request(agent.conn, row) if row else None
+    if request is None:
+        return core.Reply("ignore")
+    actor = actor_for(agent.conn, event.sender)
+    verdict = buttons.undo_verdict(row, actor, event.received_at)
+    if verdict.action != "act":
+        key = buttons.UNDO_REFUSALS.get(verdict.reason, "tap.undo_not_yours")
+        return core.Reply("refuse", text=say(request["language"] or "english", key))
+    reply, _ = undo_by_button(agent, row, request, actor, event.received_at)
+    return reply
 
 
 # --- Approve and Reject ------------------------------------------------------------------------------------
@@ -389,8 +455,8 @@ def decide_card(agent, card_id, staff_id, verb, now: datetime, reason: str = "")
     try:
         made = run_plan(agent, request["id"], hostel, planned, call)
     except core._Unconfirmed as unseen:
-        return core.Reply("escalate", card["tier"],
-                          say(language, "unconfirmed", booking=unseen.booking)), None  # fmt: skip
+        line, new_card = report_unconfirmed(agent, request, intent, unseen.booking, now)
+        return core.Reply("escalate", card["tier"], line, priority="P2"), new_card
     except tools.ToolError as error:
         code = getattr(error, "code", type(error).__name__)
         return core.Reply("escalate", card["tier"],
@@ -400,7 +466,10 @@ def decide_card(agent, card_id, staff_id, verb, now: datetime, reason: str = "")
 
 
 def tap(agent, event):
-    """A button tap that reaches the agent as an event: the latest card of this hostel."""
+    """A button tap that reaches the agent as an event: Approve and Reject mean the latest card of this
+    hostel, Undo the latest change."""
+    if event.kind == "tap_undo":
+        return _tap_undo(agent, event)
     verb = {"tap_approve": "approve", "tap_reject": "reject"}.get(event.kind)
     card_id = latest_card(agent.conn, event.group_hostel)
     if verb is None or card_id is None:

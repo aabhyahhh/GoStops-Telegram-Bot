@@ -224,3 +224,22 @@ def test_a_malformed_fault_is_rejected(fault):
 def test_searching_by_guest_name_works_through_the_toolbox():
     found = faults.Toolbox(world()).call("find_booking", "H1", name="Rahul")
     assert sorted(b.id for b in found) == ["GS11301", "GS11302", "GS11303"]
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("add_charge", ("GS11500", 200, "towel")),
+    ("move_bed", ("GS12345", "H1-203-7")),
+    ("reset_locker", (12,)),
+])  # fmt: skip
+def test_a_silent_noop_answers_like_a_success_and_changes_nothing(tool, args):
+    from agent import db, tools
+    from mock import faults, seed
+
+    conn = db.connect()
+    seed.build(conn, today=seed.EVAL_TODAY)
+    before = list(conn.iterdump())
+    box = faults.Toolbox(conn, [{"tool": tool, "kind": "silent_noop"}])
+    call = tools.Call("k", "u1", seed.EVAL_CLOCK, True)
+    answer = box.call(tool, "H1", *args, call=call)
+    assert answer.tool == tool and answer.result and list(conn.iterdump()) == before
+    assert box.call(tool, "H1", *args, call=call).replayed is False and list(conn.iterdump()) != before

@@ -27,6 +27,7 @@ class Pressed:
     alert: bool = False
     post: tuple | None = None  # (chat id, message to reply to, text) for the original thread
     card: tuple | None = None  # (card id, text) of a fresh card for the ops group
+    request: int | None = None  # the request the pressed thing belongs to, for the log
     close: bool = False  # take the buttons off the message that was pressed
 
 
@@ -184,9 +185,11 @@ def _language(request) -> str:
 
 def press(conn, toolbox, staff_id: str, data: str, now: datetime, agent=None) -> Pressed:
     """`data` is "<verb>:<number>": approve, reject, undo, up or down. With a gated `agent`, an approval is
-    carried out; otherwise a decision is only recorded."""
+    carried out; otherwise a decision is only recorded. An agent that reads changes back does so for an undo
+    too."""
     pressed = _press(conn, toolbox, staff_id, data, now, agent)
-    log.info("button %s by %s: %s", logs.safe(data), staff_id, pressed.notice)
+    about = f" (req #{pressed.request})" if pressed.request else ""
+    log.info("button %s by %s%s: %s", logs.safe(data), staff_id, about, pressed.notice)
     return pressed
 
 
@@ -200,9 +203,9 @@ def _press(conn, toolbox, staff_id: str, data: str, now: datetime, agent) -> Pre
         if request is None:
             return Pressed(say("english", "tap.missing"), alert=True)
         db.update(conn, "requests", number, feedback=verb)
-        return Pressed(say(_language(request), "tap.thanks"))
+        return Pressed(say(_language(request), "tap.thanks"), request=number)
     if verb == "undo":
-        return _undo(conn, toolbox, _actor(conn, staff_id), number, now)
+        return _undo(conn, toolbox, _actor(conn, staff_id), number, now, agent)
     return _decide(conn, _actor(conn, staff_id), staff_id, verb, number, now, agent)
 
 
@@ -221,7 +224,7 @@ def _decide(conn, actor, staff_id, verb, card_id, now, agent) -> Pressed:
         from agent import gate  # here because the gate builds on this module
 
         reply, fresh = gate.decide_card(agent, card_id, staff_id, verb, now)
-        return Pressed(say(language, "tap.recorded"), close=True,
+        return Pressed(say(language, "tap.recorded"), close=True, request=request["id"],
                        post=(request["chat_id"], request["message_id"], reply.text),
                        card=(fresh, card_text(conn, fresh)) if fresh else None)  # fmt: skip
     state = "approved" if verb == "approve" else "rejected"
@@ -239,17 +242,23 @@ UNDO_REFUSALS = {
 }  # every other refusal means this person may not undo it
 
 
-def _undo(conn, toolbox, actor, action_id, now) -> Pressed:
-    row = conn.execute(
+def undo_row(conn, action_id: int):
+    """The change an undo would reverse, with its hostel; None if there is no such change."""
+    return conn.execute(
         "SELECT a.*, b.hostel_id FROM actions a JOIN bookings b ON b.id = a.booking_id "
         "WHERE a.id = ? AND a.tool != 'undo_last_action'", (action_id,)).fetchone()  # fmt: skip
-    if row is None:
-        return Pressed(say("english", "tap.missing"), alert=True)
+
+
+def undo_request(conn, row) -> dict | None:
+    """The request that made the change."""
     asked = conn.execute(
         "SELECT request_id FROM tool_calls WHERE name = ? AND json_extract(result, '$.id') = ?",
-        (row["tool"], action_id)).fetchone()  # fmt: skip
-    request = db.get_request(conn, asked["request_id"]) if asked else None
-    language = _language(request)
+        (row["tool"], row["id"])).fetchone()  # fmt: skip
+    return db.get_request(conn, asked["request_id"]) if asked else None
+
+
+def undo_verdict(row, actor, now: datetime) -> policy.Decision:
+    """What the rules say about this person undoing this change now."""
     target = None
     if row["undone_at"] is None:
         age = (now - datetime.fromisoformat(row["created_at"])).total_seconds() / 60
@@ -257,19 +266,46 @@ def _undo(conn, toolbox, actor, action_id, now) -> Pressed:
             row["tool"], bool(row["auto"]), age, row["staff_id"], row["undo"] is not None
         )
     view = policy.View(chat="hostel", group_hostel=row["hostel_id"], undo_target=target)
-    verdict = policy.decide("undo", {}, actor, view)
+    return policy.decide("undo", {}, actor, view)
+
+
+def _undo(conn, toolbox, actor, action_id, now, agent) -> Pressed:
+    row = undo_row(conn, action_id)
+    if row is None:
+        return Pressed(say("english", "tap.missing"), alert=True)
+    request = undo_request(conn, row)
+    language, about = _language(request), request["id"] if request else None
+    verdict = undo_verdict(row, actor, now)
     if verdict.action != "act":
-        return Pressed(say(language, UNDO_REFUSALS.get(verdict.reason, "tap.undo_not_yours")), alert=True)
+        refusal = say(language, UNDO_REFUSALS.get(verdict.reason, "tap.undo_not_yours"))
+        return Pressed(refusal, alert=True, request=about)
+    if agent is not None and "verify" in agent.on and request:
+        return _checked_undo(conn, agent, row, request, actor, now)
     call = tools.Call(f"button-undo-{action_id}", actor.staff_id, now.isoformat(), auto=True)
     try:
         toolbox.call("undo_last_action", row["hostel_id"], action_id=action_id, call=call)
     except tools.ToolError as error:
         code = getattr(error, "code", type(error).__name__)
-        return Pressed(say(language, "failed", why=why(language, code)), alert=True)
+        return Pressed(say(language, "failed", why=why(language, code)), alert=True, request=about)
     text = say(language, "done.undo_last_action", booking=row["booking_id"])
     post = None
     if request:
         db.log_tool_call(conn, request["id"], "undo_last_action", {"action_id": action_id},
                          result={"undone_action": action_id})  # fmt: skip
         post = (request["chat_id"], request["message_id"], text)
-    return Pressed(say(language, "tap.recorded"), post=post, close=True)
+    return Pressed(say(language, "tap.recorded"), post=post, close=True, request=about)
+
+
+def _checked_undo(conn, agent, row, request, actor, now) -> Pressed:
+    """"Done" only if a fresh read shows the undo; otherwise the thread is told and a person gets a card."""
+    from agent import gate  # here because the gate builds on this module
+
+    language = _language(request)
+    reply, fresh = gate.undo_by_button(agent, row, request, actor, now)
+    post = (request["chat_id"], request["message_id"], reply.text)
+    if reply.claims_done:
+        return Pressed(say(language, "tap.recorded"), post=post, close=True, request=request["id"])
+    if fresh is None:  # the tool refused or failed: said only to whoever pressed, as before
+        return Pressed(reply.text, alert=True, request=request["id"])
+    return Pressed(say(language, "unconfirmed", booking=row["booking_id"]), alert=True, post=post, close=True,
+                   card=(fresh, card_text(conn, fresh)), request=request["id"])  # fmt: skip

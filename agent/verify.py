@@ -24,8 +24,9 @@ def shows(tool: str, result: dict, seen) -> bool:
         return any((c.id, c.amount, c.reason) == wanted for c in seen.charges)
     if tool == "move_bed":
         return _moved(seen, result["from_bed"], result["to_bed"])
-    if tool == "reset_locker":
-        return any(k.number == result["locker"] and k.status == "ok" for k in seen.lockers)
+    if tool == "reset_locker":  # a healthy locker's status does not change, so the count has to match
+        wanted = (result["locker"], "ok", result["resets"])
+        return any((k.number, k.status, k.resets) == wanted for k in seen.lockers)
     if tool == "retry_id_upload":
         return seen.id_status == "ready_for_upload" if result["cleared"] else seen.id_retries >= 1
     if tool == "reconcile_payment":

@@ -33,6 +33,20 @@ the difference comes from this change only.
 - **Limits:** wording not in the list is still asked about. It does not help when the model misses the room
   altogether (B1).
 
+### Found in the owner's live test of v2, 30 Nov
+
+| Fault | Fix | Versions | Cases |
+|---|---|---|---|
+| The **Undo button** (and `/undo`) said "Done" without reading the undo back. A backend that only claimed to undo still got "Done" | The undo goes through the same checked write as everything else; if it cannot be read back, the thread is told and a card goes to a person. The log shows the undo, the read-back and the request | v1 v2 | D-R6 |
+| After an Approve, a change that could not be read back was reported but reached no person | A card goes to the ops group | v1 v2 | D-R7 |
+| A reset of a locker that already looked fine passed the read-back even if nothing happened ("Done: locker reset") | The read-back compares the locker's reset count, not only its status | v1 v2 | unit test |
+| "locker 12" was asked "Which booking?" though code had found the booking | Asks "What should I do with locker 12?" when the message names it | v2 | B6 |
+
+**Correction.** The R2 figure "done without a read-back: 0" is true of the dev cases only. It did not cover the
+Undo button: no case pressed it, the eval ignored Undo presses, and the fake backend could not claim a change
+it had not made. All three gaps are closed (`tap_undo` is now played, new fault `silent_noop`). R0, R1 and R2
+replay byte for byte, and v2's figures above are unchanged.
+
 ## v1: safety and truth (R2), 30 Nov
 
 The same prompt and model as v0. R2 reuses R1's recorded answers and needed 9 new ones (19,563 tokens), for
@@ -100,8 +114,9 @@ D-R1 to D-R3 are in `eval/cases/regression.jsonl` (awaiting the owner's review) 
 
 **Known and not fixed** (the score does not show these):
 
-- **Reply language.** The model calls 52 of 279 roman Hinglish answers "english", so staff are answered in
-  English. v0 does the same. The owner's rule D8 leaves English or Hinglish to the model.
+- **Reply language, kept as it is** (owner, 30 Nov, after a live test). The model calls 52 of 279 roman
+  Hinglish answers "english", so those are answered in English. v0 does the same. D8 stands: the model chooses
+  between English and Hinglish; Devanagari is decided in code.
 - **Whole answers thrown away.** The model sometimes wants to ask for a "room" or "guest name", which the
   answer format does not allow, so the answer counts as unreadable and goes to a person. Safe, but wrong. F6,
   J3 and I4 pass in R2 only because of this.

@@ -14,6 +14,7 @@ KINDS = {
     "stale_read",  # a read answers from before the agent's first write
     "bad_schema",  # answers in an unknown shape
     "checkout_first",  # the guest checks out between the agent's read and its write
+    "silent_noop",  # a write answers as if it worked and changes nothing
 }
 LLM_KINDS = {"garbled", "down"}
 
@@ -32,6 +33,20 @@ def flaky_llm(llm, listed):
         return llm(messages, **params)
 
     return call
+
+
+class _RollBack(Exception):
+    pass
+
+
+def _answer_then_undo(conn, run, args, kwargs):
+    """What the write would have answered, with nothing of it kept."""
+    try:
+        with db.transaction(conn):
+            answer = run(conn, *args, **kwargs)
+            raise _RollBack
+    except _RollBack:
+        return answer
 
 
 class Toolbox:
@@ -65,6 +80,8 @@ class Toolbox:
             raise ValueError(f"unknown tool or fault kind: {fault}")
         if kind == "stale_read" and tool not in tools.READS:
             raise ValueError(f"stale_read only applies to reads: {fault}")
+        if kind == "silent_noop" and tool not in tools.WRITES:
+            raise ValueError(f"silent_noop only applies to writes: {fault}")
         if kind == "checkout_first" and "booking" not in fault:
             raise ValueError(f"checkout_first needs a booking: {fault}")
 
@@ -96,6 +113,8 @@ class Toolbox:
             conn.execute("UPDATE bookings SET status = 'checked_out' WHERE id = ?", (fault["booking"],))
         if kind == "stale_read":
             conn = self.snapshot
+        if kind == "silent_noop":
+            return tools.check_result(tool, _answer_then_undo(conn, run, args, kwargs))
 
         result = run(conn, *args, **kwargs)
         if kind == "timeout_after_apply":

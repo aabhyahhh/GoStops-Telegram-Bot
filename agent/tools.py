@@ -91,6 +91,7 @@ class Bed:
 class Locker:
     number: int
     status: str
+    resets: int = 0  # how often its code has been reset: the only thing a reset of a healthy locker changes
 
 
 @dataclass(frozen=True)
@@ -173,7 +174,7 @@ def get_booking(conn, hostel_id: str, booking_id: str) -> Booking:
         (booking_id,),
     )
     lockers = conn.execute(
-        "SELECT number, status FROM lockers WHERE booking_id = ? ORDER BY number", (booking_id,)
+        "SELECT number, status, resets FROM lockers WHERE booking_id = ? ORDER BY number", (booking_id,)
     )
     charges = conn.execute(
         "SELECT * FROM charges WHERE booking_id = ? AND removed_at IS NULL ORDER BY id", (booking_id,)
@@ -198,7 +199,7 @@ def get_booking(conn, hostel_id: str, booking_id: str) -> Booking:
             Bed(b["id"], b["room"], b["number"], bool(b["is_lower"]), b["gender"], b["bed_class"])
             for b in beds
         ),
-        lockers=tuple(Locker(r["number"], r["status"]) for r in lockers),
+        lockers=tuple(Locker(r["number"], r["status"], r["resets"]) for r in lockers),
         charges=tuple(
             Charge(c["id"], c["amount"], c["reason"], bool(c["auto"]), c["created_at"]) for c in charges
         ),

@@ -199,10 +199,11 @@ class Adapter:
                 log.warning("could not remove the buttons from a message")
         if pressed.post:
             chat, reply_to, text = pressed.post
-            await self._deliver(chat, text, reply_to=reply_to)
+            await self._deliver(chat, text, reply_to=reply_to, request_id=pressed.request)
         if pressed.card:
             card_id, text = pressed.card
-            await self._deliver(self.ops_chat, text, rows=_decision_buttons(card_id))
+            await self._deliver(self.ops_chat, text, rows=_decision_buttons(card_id),
+                                request_id=pressed.request)  # fmt: skip
 
     async def _deliver(self, chat_id, text, *, reply_to=None, rows=(), request_id=None) -> bool:
         """Send, retrying network trouble. A message Telegram rejects is not retried."""

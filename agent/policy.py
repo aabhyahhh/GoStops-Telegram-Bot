@@ -149,6 +149,22 @@ def says_what_to_do(intent: str, text: str) -> bool:
     return any(re.search(word_pattern(word), said) for word in ACTION_WORDS.get(intent, {}))
 
 
+ANSWERABLE = ("booking", "from_bed")  # questions code may be able to answer from the booking
+
+
+def _named(entities) -> list:
+    """What the lookup rests on: the booking ID if there is one, else the room, name and locker given."""
+    if entities.get("booking_id"):
+        return [entities["booking_id"]]
+    return [entities[k] for k in ("room", "guest_name", "locker") if entities.get(k) is not None]
+
+
+def names_are_written(entities, text: str) -> bool:
+    """Whether the message itself holds everything that picks out the booking."""
+    said, names = said_plainly(text), _named(entities)
+    return bool(names) and all(_has(said, value) for value in names)
+
+
 def may_skip_question(intent: str, asked: str | None, entities: dict, text: str) -> bool:
     """Whether the model's "which booking?" or "which bed are they on?" may be set aside.
 
@@ -156,17 +172,11 @@ def may_skip_question(intent: str, asked: str | None, entities: dict, text: str)
     on is written in it, so nothing the model made up can be acted on. The rules still decide what happens:
     they ask when a detail is missing or more than one booking fits, and approvals are unchanged.
     """
-    if asked not in ("booking", "from_bed") or not says_what_to_do(intent, text):
+    if asked not in ANSWERABLE or not says_what_to_do(intent, text) or not names_are_written(entities, text):
         return False
-    said = said_plainly(text)
-    if entities.get("booking_id"):
-        clues = [entities["booking_id"]]
-    else:
-        clues = [entities.get(key) for key in ("room", "guest_name", "locker")]
-        clues = [value for value in clues if value is not None]
     needed = {"add_charge": ("amount",), "bed_move": ("to_bed", "to_room")}.get(intent, ())
-    needed = [entities[key] for key in needed if entities.get(key) is not None]
-    return bool(clues) and all(_has(said, value) for value in [*clues, *needed])
+    said = said_plainly(text)
+    return all(_has(said, entities[key]) for key in needed if entities.get(key) is not None)
 
 
 @dataclass(frozen=True)

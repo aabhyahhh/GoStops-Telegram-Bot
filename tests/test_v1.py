@@ -188,3 +188,11 @@ def test_a_move_is_not_proved_while_the_old_bed_is_still_held():
 
 def test_a_change_nobody_knows_how_to_check_is_never_proved():
     assert not verify.shows("refund", {}, None)
+
+
+def test_a_reset_that_is_counted_but_leaves_the_locker_faulty_is_not_proved():
+    conn = Desk().conn
+    booking = tools.find_booking(conn, "H1", locker=12)[0].id
+    done = change(conn, "reset_locker", (12,), "k1")
+    conn.execute("UPDATE lockers SET status = 'code_expired' WHERE hostel_id = 'H1' AND number = 12")
+    assert not verify.shows("reset_locker", done.result, look(conn, "reset_locker", booking))
