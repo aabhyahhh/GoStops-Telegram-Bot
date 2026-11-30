@@ -121,6 +121,19 @@ def test_failures_report_shows_id_message_expected_actual_and_label(tmp_path):
     assert "A2" not in text
 
 
+@pytest.mark.parametrize("passes, line", [
+    ((False, False, False), "failed in 3 of 3 repeats"),
+    ((True, False, True), "failed in 1 of 3 repeats"),
+])  # fmt: skip
+def test_the_failure_report_says_how_often_a_case_failed(tmp_path, passes, line):
+    directory = fixture(tmp_path / "r", [row("A1", passed, repeat=n) for n, passed in enumerate(passes)])
+    assert line in report.failures(directory, {})
+
+
+def test_a_single_run_does_not_talk_about_repeats(tmp_path):
+    assert "repeats" not in report.failures(fixture(tmp_path / "r", [row("A1", False)]), {})
+
+
 def test_a_label_set_by_hand_replaces_the_suggestion(tmp_path):
     directory = fixture(tmp_path / "r", [row("A1", False, db_ok=False)])
     (directory / "labels.json").write_text(json.dumps({"A1": "T1"}))

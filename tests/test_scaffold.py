@@ -41,8 +41,27 @@ def test_layout_packages_are_importable(package):
     assert Path(module.__file__).parent == ROOT / package
 
 
-@pytest.mark.parametrize("target", ["r1", "r2", "r3", "heldout", "stress"])
+@pytest.mark.parametrize("target", ["r2", "r3", "heldout", "stress"])
 def test_unbuilt_make_targets_fail_loudly(target):
     result = subprocess.run(["make", target], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode != 0, f"stub target {target} must not report success"
     assert "not built yet" in result.stdout + result.stderr
+
+
+def planned(*args):
+    """The commands make would run, without running them."""
+    done = subprocess.run(["make", "-n", *args], cwd=ROOT, capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+def test_r1_replays_the_baseline_over_every_dev_case_three_times():
+    commands = planned("r1")
+    for part in ("--agent v0", "--set dev", "--repeat 3", "--out runs/r1", "eval.report run runs/r1"):
+        assert part in commands, part
+    assert "--live" not in commands and "--cases" not in commands
+    assert "--live" in planned("r1", "LIVE=1")
+
+
+def test_a_live_r1_cannot_overwrite_the_answers_the_smoke_run_replays():
+    assert "--recordings eval/recordings/r1" in planned("r1")
+    assert "--recordings" not in planned("smoke")

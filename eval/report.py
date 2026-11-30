@@ -3,6 +3,7 @@ side-by-side summary of all runs."""
 
 import argparse
 import json
+from collections import Counter
 from pathlib import Path
 
 from agent import tools
@@ -192,6 +193,8 @@ def failures(directory, cases: dict) -> str:
     for row in rows:
         if not row["result"]["passed"]:
             failed.setdefault(row["id"], row)
+    played = Counter(row["id"] for row in rows)
+    times_failed = Counter(row["id"] for row in rows if not row["result"]["passed"])
     groups = {}
     for case_id, row in failed.items():
         label = by_hand.get(case_id) or suggest_label(row["result"])
@@ -207,6 +210,8 @@ def failures(directory, cases: dict) -> str:
             out += ["", f"### {case_id}" + (" (suggested)" if suggested else "")]
             out += [f"- message: {e['turn']['text'] or '[' + e['turn'].get('kind', 'text') + ']'}"
                     for e in row["exchanges"]]  # fmt: skip
+            if played[case_id] > 1:  # some cases fail only now and then
+                out.append(f"- failed in {times_failed[case_id]} of {played[case_id]} repeats")
             out.append(f"- expected: {result['expected']}; got: {result['actual']}")
             if not result["db_ok"]:
                 out.append(f"- expected changes: {expected_db}; actual changes: {row['record']['changes']}")
