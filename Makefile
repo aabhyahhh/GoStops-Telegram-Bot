@@ -1,12 +1,12 @@
 PY ?= $(shell test -x .venv/bin/python && echo .venv/bin/python || echo python3)
-STUBS = r2 r3 heldout stress loop-demo
+STUBS = r3 heldout stress loop-demo
 AGENT ?= v0
 # R0: the brief's six messages, chatter, a refund, a missing detail and a tool fault.
 SMOKE = A1,A2,A3,A4a,A5,A6,E1a,G2,C1,K1
 # Live answers vary, so a baseline is every dev case three times.
 REPEAT ?= 3
 
-.PHONY: test lint seed validate-cases compare smoke r1 $(STUBS)
+.PHONY: test lint seed validate-cases compare smoke r1 r2 $(STUBS)
 
 test:
 	$(PY) -m pytest -q
@@ -25,6 +25,11 @@ smoke:
 r1:
 	$(PY) -m eval.run --agent v0 --set dev --repeat $(REPEAT) --recordings eval/recordings/r1 --out runs/r1 $(if $(LIVE),--live)
 	$(PY) -m eval.report run runs/r1
+
+# v1 sends the model the same words as v0, so R1's answers are reused; only new conversation paths are recorded.
+r2:
+	$(PY) -m eval.run --agent v1 --set dev --repeat $(REPEAT) --recordings eval/recordings/r2 --base eval/recordings/r1 --out runs/r2 $(if $(LIVE),--live)
+	$(PY) -m eval.report run runs/r2
 
 compare:
 	$(PY) -m eval.compare runs/$(A) runs/$(B)

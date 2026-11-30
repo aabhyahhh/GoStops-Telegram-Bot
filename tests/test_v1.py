@@ -9,10 +9,16 @@ from tests.test_pipeline import DEVANAGARI, Desk, charge, request, understood
 NOW = seed.EVAL_CLOCK
 
 
-def desk(*answers, version="v1", fault_list=()):
+def desk(*answers, version="v1", fault_list=(), without=()):
     built = Desk(*answers, fault_list=fault_list)
-    built.agent = core.Agent(built.conn, faults.Toolbox(built.conn, list(fault_list)), built.model, version)
+    toolbox = faults.Toolbox(built.conn, list(fault_list))
+    built.agent = core.Agent(built.conn, toolbox, built.model, version, without=without)
     return built
+
+
+def reader(*answers, **settings):
+    """v1 with the permission gate off, to look at the read-back on its own."""
+    return desk(*answers, without=("gate",), **settings)
 
 
 def calls(built, row=-1):
@@ -42,7 +48,7 @@ WRITES = {
 @pytest.mark.parametrize("name", WRITES)
 def test_every_change_is_read_back_before_done_is_said(name):
     intent, tool, entities, read = WRITES[name]
-    built = desk(one(intent, tool, **entities))
+    built = reader(one(intent, tool, **entities))
     reply = built.say("please do it", sender="a1")
     made = calls(built)
     assert reply.claims_done and reply.decision == "act"
@@ -51,7 +57,7 @@ def test_every_change_is_read_back_before_done_is_said(name):
 
 
 def test_an_undo_is_read_back_too():
-    built = desk(understood(charge()), one("undo", "undo_last_action"))
+    built = reader(understood(charge()), one("undo", "undo_last_action"))
     built.say("add 200 towel")
     reply = built.say("undo")
     assert reply.claims_done and ("undo_last_action", None, 1) in calls(built)
@@ -60,7 +66,7 @@ def test_an_undo_is_read_back_too():
 
 @pytest.mark.parametrize("kind", ["stale_read", "error_500", "bad_schema", "timeout"])
 def test_a_change_that_cannot_be_read_back_is_not_called_done_and_goes_to_a_person(kind):
-    built = desk(understood(charge()), fault_list=[{"tool": "get_booking", "kind": kind}])
+    built = reader(understood(charge()), fault_list=[{"tool": "get_booking", "kind": kind}])
     reply = built.say("add 200 towel")
     assert not reply.claims_done and (reply.decision, reply.priority) == ("escalate", "P2")
     assert "Done" not in reply.text and "GS11500" in reply.text
@@ -71,26 +77,33 @@ def test_a_change_that_cannot_be_read_back_is_not_called_done_and_goes_to_a_pers
 
 @pytest.mark.parametrize("language, text", [("hinglish", "200 towel jod do"), ("english", "तौलिया 200")])
 def test_the_unconfirmed_reply_is_in_the_senders_language(language, text):
-    built = desk(understood(charge(), language=language), fault_list=[{"tool": "get_booking",
+    built = reader(understood(charge(), language=language), fault_list=[{"tool": "get_booking",
                                                                       "kind": "error_500"}])  # fmt: skip
     reply = built.say(text)
     assert bool(DEVANAGARI.search(reply.text)) == bool(DEVANAGARI.search(text))
     assert "Done" not in reply.text and "हो गया" not in reply.text and "Ho gaya" not in reply.text
 
 
+def test_with_the_gate_on_a_stale_read_back_is_still_not_called_done():
+    # The first stale read answers the gate's look at the booking, the second the read-back.
+    built = desk(understood(charge()), fault_list=[{"tool": "get_booking", "kind": "stale_read", "times": 2}])
+    reply = built.say("add 200 towel")
+    assert not reply.claims_done and reply.decision == "escalate" and ("add_charge", None, 0) in calls(built)
+
+
 def test_a_retry_that_does_not_clear_the_upload_claims_nothing_done():
-    built = desk(one("id_upload_issue", "retry_id_upload", booking_id="GS12104"))
+    built = reader(one("id_upload_issue", "retry_id_upload", booking_id="GS12104"))
     reply = built.say("foreign passport fails")
     assert not reply.claims_done and ("retry_id_upload", None, 1) in calls(built)
 
 
 def test_the_reply_quotes_what_was_read_back():
-    built = desk(understood(charge(reason="  towel\n  charge ")))
+    built = reader(understood(charge(reason="  towel\n  charge ")))
     assert built.say("add 200").text == "Done: Rs 200 (towel charge) added to GS11500."
 
 
 def test_a_tool_that_refuses_is_still_reported_as_before():
-    built = desk(one("locker_reset", "reset_locker", locker=5))
+    built = reader(one("locker_reset", "reset_locker", locker=5))
     reply = built.say("locker 5")
     assert not reply.claims_done and "battery" in reply.text.lower()
 
@@ -102,8 +115,7 @@ def test_the_baseline_reads_nothing_back():
 
 
 def test_a_version_can_be_run_with_one_of_its_parts_switched_off():
-    built = desk(understood(charge()))
-    built.agent = core.Agent(built.conn, faults.Toolbox(built.conn), built.model, "v1", without=("verify",))
+    built = desk(understood(charge()), without=("gate", "verify"))
     built.say("add 200 towel")
     assert calls(built) == [("add_charge", None, None)]
 

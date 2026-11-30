@@ -1,0 +1,396 @@
+"""v1's permission gate in the pipeline: agent/policy.py decides, and code carries out only what it allows.
+
+The model says what was asked for. Which tool runs, and whether any does, follows from the rules and the
+booking, never from the model's tool list. Also here: what an Approve or Reject tap does (SPEC section 6).
+"""
+
+import json
+import re
+from datetime import datetime
+
+from agent import core, db, facts, policy, replies, tools
+from agent.replies import say
+
+# Decided from who is asking and what is asked: no booking is read first. Safety events skip tools.
+NO_LOOKUP = {"safety", "not_a_request", "unknown_user", "wrong_group", "policy_change", "pii", "bulk",
+             "multi_guest_move"}  # fmt: skip
+# Said even when the model reports that a message is not a request (SPEC section 5, D34).
+EVEN_IF_NOT_A_REQUEST = {"safety_event", "negative_feedback"}
+EXECUTABLE_ESCALATIONS = {"cumulative_cap", "rate_limit"}
+QUESTION_FOR = {"repeat_charge": "confirm_repeat"}
+REFUSALS = {"direct_message", "unknown_user", "wrong_group", "policy_change", "pii", "bulk", "other_hostel",
+            "role", "booking_closed", "not_checked_in", "no_locker", "nothing_to_undo", "not_reversible",
+            "not_your_action"}  # fmt: skip
+
+
+# --- the model and the rules ------------------------------------------------------------------------------
+
+
+def settle(rules: policy.Decision, model_action: str, model_asked: str | None) -> tuple[str, str | None]:
+    """(what to do, what to ask about). When the two disagree, the more careful one wins (D34)."""
+    if rules.action in ("ignore", "escalate", "refuse"):
+        return rules.action, None
+    if model_action in ("refuse", "escalate", "ignore"):
+        return model_action, None
+    if rules.action == "ask":
+        reason = rules.reason.removeprefix("missing:")
+        return "ask", QUESTION_FOR.get(reason, reason)
+    if model_action == "ask":
+        return "ask", model_asked or "unclear"
+    return rules.action, None
+
+
+def _safety_request(priority="P0") -> dict:
+    """What code raises when the message has safety words and the model named no safety event."""
+    blank = {key: (False if spec["type"] == "boolean" else None) for key, spec in core.ENTITIES.items()}
+    return {"intent": "safety_event", "entities": blank, "action": "escalate", "asked": None, "tools": [],
+            "priority": priority, "missing_fields": [], "confidence": 1.0}  # fmt: skip
+
+
+SAFETY_IN_RAW = re.compile(r'"intent"\s*:\s*"safety_event"')
+
+
+def unreadable_but_urgent(text: str, raw: str) -> bool:
+    """An answer that cannot be read is still treated as a safety event if the message has safety words, or
+    the answer itself names one."""
+    return bool(policy.SAFETY_WORDS.search(text) or SAFETY_IN_RAW.search(raw))
+
+
+def requests_to_serve(found: dict, text: str) -> list[dict]:
+    """Which of the model's requests the rules look at. A safety event stands alone: one card, no tools."""
+    wanted = list(found["requests"])
+    if not found["is_request"]:
+        wanted = [r for r in wanted if r["intent"] in EVEN_IF_NOT_A_REQUEST]
+    safety = [r for r in wanted if r["intent"] == "safety_event"]
+    if safety or policy.SAFETY_WORDS.search(text):
+        return safety[:1] or [_safety_request()]
+    return wanted
+
+
+# --- what a request would run -----------------------------------------------------------------------------
+
+
+def plan(intent: str, entities: dict, view: policy.View, decision: policy.Decision) -> dict | None:
+    """The one change this request stands for, or None when there is nothing to change."""
+    if intent == "undo":
+        return {"tool": "undo_last_action", "args": {"booking_id": entities.get("booking_id")}}
+    if decision.tier not in ("T1", "T2") or len(view.matches) != 1:
+        return None
+    booking = view.matches[0]
+    if intent == "add_charge":
+        return {"tool": "add_charge", "args": {"booking_id": booking.id, "amount": entities["amount"],
+                                               "reason": entities["reason"]}}  # fmt: skip
+    if intent == "bed_move":
+        source = facts.source_bed(booking, entities)
+        named = entities.get("from_bed") is not None
+        return {"tool": "move_bed", "args": {"booking_id": booking.id, "to_bed": view.target_bed.bed_id,
+                                             "from_bed": source.bed_id if named else None}}  # fmt: skip
+    if intent == "locker_reset":
+        number = entities.get("locker")
+        return {"tool": "reset_locker",
+                "args": {"number": int(number) if number is not None else booking.lockers[0].number}}
+    tool = {"id_upload_issue": "retry_id_upload", "payment_stuck": "reconcile_payment",
+            "early_checkin_approve": "approve_early_checkin"}.get(intent)  # fmt: skip
+    return {"tool": tool, "args": {"booking_id": booking.id}} if tool else None
+
+
+def run_plan(agent, request_id, hostel, planned, call):
+    """Make the planned change; with "verify" on it returns only if a fresh read shows it."""
+    tool, args = planned["tool"], planned["args"]
+    if tool == "add_charge":
+        order = (args["booking_id"], args["amount"], args["reason"])
+    elif tool == "move_bed":
+        return agent._write(request_id, hostel, tool, args["booking_id"], args["to_bed"],
+                            from_bed=args["from_bed"], call=call)  # fmt: skip
+    elif tool == "reset_locker":
+        order = (args["number"],)
+    elif tool == "undo_last_action":
+        return agent._write(request_id, hostel, tool, booking_id=args["booking_id"], call=call)
+    else:
+        order = (args["booking_id"],)
+    return agent._write(request_id, hostel, tool, *order, call=call)
+
+
+def done_line(language, action, cause_before=None) -> tuple[str, str | None, bool]:
+    """(what to tell staff, the cause, whether to say it is done), from what the change returned."""
+    tool, made = action.tool, action.result
+    if tool == "add_charge":
+        return say(language, "done.add_charge", booking=made["booking_id"], amount=made["amount"],
+                   reason=made["reason"]), None, True  # fmt: skip
+    if tool == "move_bed":
+        return say(language, "done.move_bed", booking=made["booking_id"],
+                   from_bed=replies.bed(language, made["from_bed"]),
+                   to_bed=replies.bed(language, made["to_bed"])), None, True  # fmt: skip
+    if tool == "reset_locker":
+        return say(language, "done.reset_locker", locker=made["locker"]), cause_before, True
+    if tool == "retry_id_upload":
+        key = "done.retry_id_upload" if made["cleared"] else "still_failing"
+        line = say(language, key, booking=made["booking_id"], why=replies.why(language, made["cause"]))
+        return line, made["cause"], made["cleared"]
+    cause = "captured" if tool == "reconcile_payment" else None
+    return say(language, f"done.{tool}", booking=made["booking_id"]), cause, True
+
+
+# --- what the booking itself says --------------------------------------------------------------------------
+
+
+def cause_of(intent: str, entities: dict, view: policy.View) -> str | None:
+    """Why it is not working, as far as the booking, payment or locker shows."""
+    if len(view.matches) != 1:
+        return None
+    booking = view.matches[0]
+    if intent == "id_upload_issue":
+        return booking.id_error
+    if intent == "payment_stuck" and view.payment:
+        return view.payment.gateway_status
+    if intent in ("checkin_diagnose", "early_checkin_approve") and view.checkin:
+        return view.checkin.blocker
+    if intent == "locker_reset":
+        number = entities.get("locker")
+        locker = next((k for k in booking.lockers if number is None or k.number == number), None)
+        return locker.status if locker and locker.status != "ok" else None
+    return None
+
+
+def _answer(agent, language, intent, entities, view, decision, hostel) -> tuple[str, str | None]:
+    """A read-only answer (T0)."""
+    if intent == "status_summary":
+        rows = agent.conn.execute(
+            "SELECT a.priority, COUNT(*) AS n FROM approvals a JOIN requests r ON r.id = a.request_id "
+            "WHERE r.hostel_id = ? AND a.state = 'pending' GROUP BY a.priority ORDER BY a.priority",
+            (hostel,)).fetchall()  # fmt: skip
+        listed = ", ".join(f"{r['priority']}: {r['n']}" for r in rows) or "0"
+        return say(language, "info.status_summary", pending=listed), None
+    booking = view.matches[0]
+    cause = cause_of(intent, entities, view)
+    if intent == "charge_explain":
+        charges = ", ".join(f"Rs {c.amount} {c.reason}" for c in booking.charges) or "-"
+        return say(language, "info.get_booking", booking=booking.id,
+                   status=replies.why(language, booking.status), charges=charges), None  # fmt: skip
+    if intent == "payment_stuck":
+        return say(language, "info.get_payment_status", booking=booking.id,
+                   status=replies.why(language, view.payment.booking_status),
+                   why=replies.why(language, view.payment.gateway_status)), cause  # fmt: skip
+    if intent == "id_upload_issue" and decision.reason == "nothing_to_do":
+        cause = "nothing_to_retry"
+    return say(language, "info.get_checkin_status", booking=booking.id,
+               why=replies.why(language, cause)), cause  # fmt: skip
+
+
+# --- one request -----------------------------------------------------------------------------------------
+
+
+def actor_for(conn, staff_id) -> policy.Actor:
+    row = conn.execute("SELECT id, role, hostel_id FROM staff WHERE id = ?", (staff_id,)).fetchone()
+    if row is None:
+        return policy.Actor(None, None, None)
+    return policy.Actor(row["id"], row["role"], row["hostel_id"] or "*")
+
+
+def _look(agent, request_id, intent, entities, actor, hostel, text, now) -> policy.View:
+    bare = policy.View(chat="hostel", group_hostel=hostel, text=text)
+    if policy.decide(intent, entities, actor, bare).reason in NO_LOOKUP:
+        return bare
+
+    def read(tool, /, *args, **kwargs):  # positional-only: find_booking takes `name=`
+        return agent._tool(request_id, tool, *args, **kwargs)
+
+    return facts.gather(agent.conn, read, intent=intent, entities=entities, staff_id=actor.staff_id,
+                        group_hostel=hostel, text=text, now=now)  # fmt: skip
+
+
+def snapshot_of(why: str, planned: dict | None, view: policy.View | None) -> dict:
+    """What a card remembers: why it exists, what Approve would run, and what that depends on."""
+    kept = {"why": why, "plan": planned, "state": facts.state(view) if view else None}
+    if view:
+        kept["today"] = sum(c.amount for c in view.charges_today)
+    return kept
+
+
+def _key(agent, event, request_id, position) -> str:
+    """With "once", the same delivery always gives the same key, so a change cannot be applied twice."""
+    if "once" in agent.on:
+        return f"{agent.version}-u{event.update_id}-m{event.message_id}-{position}"
+    return f"{agent.version}-{request_id}-{position}"
+
+
+def serve(agent, event, sender, row, language, wanted, started, position=0):
+    """One request under the gate: read what is needed, decide, and only then do."""
+    request_id = agent._open(row, wanted)
+    intent, hostel = wanted["intent"], event.group_hostel
+    entities = wanted["entities"] | {"confidence": wanted["confidence"]}
+    actor = actor_for(agent.conn, sender)
+
+    def close(reply, outcome=None):
+        if reply.tier:
+            db.update(agent.conn, "requests", request_id, tier=reply.tier)
+        return agent._close(request_id, reply, started, outcome)
+
+    def to_a_person(lines, *, priority, why, tier=None, cause=None, planned=None, view=None, done=False):
+        snapshot = snapshot_of(why, planned, view)
+        agent._escalate(request_id, event, intent, wanted["entities"], priority,
+                        tool=planned["tool"] if planned else None, tier=tier, snapshot=snapshot)  # fmt: skip
+        lines = [*lines, say(language, "escalated.safety" if why == "safety" else "escalated")]
+        return close(core.Reply("escalate", tier, "\n".join(lines), priority=priority, cause=cause,
+                                claims_done=done))  # fmt: skip
+
+    try:
+        view = _look(agent, request_id, intent, entities, actor, hostel, event.text, event.received_at)
+    except tools.ToolError as error:
+        code = getattr(error, "code", type(error).__name__)
+        line = say(language, "unchecked", why=replies.why(language, code))
+        return to_a_person([line], priority=wanted["priority"] or "P2", why="unreadable")
+
+    decision = policy.decide(intent, entities, actor, view)
+    if decision.flags:
+        db.update(agent.conn, "requests", request_id, flags=sorted(decision.flags))
+    action, question = settle(decision, wanted["action"], wanted["asked"])
+    tier = decision.tier if action == decision.action else None
+    core.log.info("req #%s rules: %s (%s); doing: %s", request_id, decision.action, decision.reason, action)
+
+    if action == "ignore":
+        return close(core.Reply("ignore"))
+    if action == "ask":
+        return close(core.Reply("ask", tier, say(language, f"ask.{question}"), asked=question))
+
+    cause = None if decision.reason == "guest_hold" else cause_of(intent, entities, view)
+    if action == "refuse":
+        key = f"refused.{decision.reason}" if decision.reason in REFUSALS else "refused"
+        return close(core.Reply("refuse", tier, say(language, key), cause=cause))
+    if action == "escalate":
+        ruled = decision.action == "escalate"
+        planned = None
+        if ruled and decision.reason in EXECUTABLE_ESCALATIONS:
+            planned = plan(intent, entities, view, decision)
+        lines = []
+        if cause and len(view.matches) == 1:
+            lines = [say(language, "info.get_checkin_status", booking=view.matches[0].id,
+                         why=replies.why(language, cause))]  # fmt: skip
+        return to_a_person(
+            lines, cause=cause, tier=tier, planned=planned, view=view,
+            priority=decision.priority if ruled else wanted["priority"] or "P2",
+            why=decision.reason if ruled else "model",
+        )  # fmt: skip
+
+    planned = plan(intent, entities, view, decision)
+    if action == "confirm":
+        agent._escalate(request_id, event, intent, wanted["entities"], decision.priority,
+                        tool=planned["tool"], tier=decision.tier,
+                        snapshot=snapshot_of(decision.reason, planned, view))  # fmt: skip
+        return close(core.Reply("confirm", tier, say(language, "needs_approval"),
+                                priority=decision.priority, cause=cause), outcome="escalated")  # fmt: skip
+
+    if planned is None:
+        line, cause = _answer(agent, language, intent, entities, view, decision, hostel)
+        return close(core.Reply("act", tier, line, cause=cause))
+    key = _key(agent, event, request_id, position)
+    call = tools.Call(key, sender, event.received_at.isoformat(), auto=True)
+    try:
+        made = run_plan(agent, request_id, hostel, planned, call)
+    except core._Unconfirmed as unseen:
+        line = say(language, "unconfirmed", booking=unseen.booking)
+        return to_a_person([line], priority="P2", why="unconfirmed", tier=tier)
+    except tools.ToolError as error:
+        code = getattr(error, "code", type(error).__name__)
+        code = core.FAILURE_CAUSES.get(code, code)
+        line = say(language, "failed", why=replies.why(language, code))
+        return close(core.Reply("act", tier, line, cause=code), outcome="failed")
+    line, found, done = done_line(language, made, cause)
+    if made.tool == "retry_id_upload" and not made.result["cleared"]:
+        # SPEC section 10: a foreign ID is retried once, then a person takes it.
+        return to_a_person([line], priority=policy.PRIORITY["id_foreign_rejected"], cause=found,
+                           why="id_foreign_rejected")  # fmt: skip
+    return close(core.Reply("act", tier, line, cause=found, claims_done=done))
+
+
+# --- Approve and Reject ------------------------------------------------------------------------------------
+
+
+def latest_card(conn, hostel) -> int | None:
+    row = conn.execute(
+        "SELECT a.id FROM approvals a JOIN requests r ON r.id = a.request_id WHERE r.hostel_id = ? "
+        "ORDER BY a.id DESC LIMIT 1", (hostel,)).fetchone()  # fmt: skip
+    return row["id"] if row else None
+
+
+def decide_card(agent, card_id, staff_id, verb, now: datetime, reason: str = ""):
+    """(the reply for the staff thread, the ID of a fresh card or None). `verb` is "approve" or "reject".
+
+    Only a pending card is decided, only by an approver, and a change runs only if what it depends on is
+    still as it was when the card was posted.
+    """
+    card = db.decode(agent.conn.execute("SELECT * FROM approvals WHERE id = ?", (card_id,)).fetchone())
+    request = db.get_request(agent.conn, card["request_id"])
+    language, hostel = request["language"] or "english", request["hostel_id"]
+    actor = actor_for(agent.conn, staff_id)
+    if not policy.may_decide_card(actor):
+        db.log_tool_call(agent.conn, request["id"], "approval_denied", {"by": staff_id, "wanted": verb})
+        return core.Reply("refuse", text=say(language, "tap.only_approver")), None
+    if card["state"] != "pending":
+        return core.Reply("ignore"), None
+
+    def decided(state):
+        db.update(agent.conn, "approvals", card_id, state=state, decided_by=actor.staff_id,
+                  decided_at=now.isoformat(), reason=reason or None)  # fmt: skip
+        core.log.info("card #%s %s by %s", card_id, state, actor.staff_id)
+
+    if verb == "reject":
+        decided("rejected")
+        line = say(language, "card.rejected")
+        if reason:
+            line += "\n" + say(language, "card.because", reason=reason)
+        return core.Reply("refuse", text=line), None
+    if not policy.approval_executes(card["tool"], card["tier"]):
+        decided("approved")
+        return core.Reply("escalate", card["tier"], say(language, "card.approved_central")), None
+
+    intent, entities = request["intent"], (card["args"] or {}) | {"confidence": 1.0}
+    requester = actor_for(agent.conn, request["staff_id"])
+    try:
+        view = _look(agent, request["id"], intent, entities, requester, hostel, request["raw_text"], now)
+    except tools.ToolError as error:
+        code = getattr(error, "code", type(error).__name__)
+        return core.Reply("confirm", card["tier"],
+                          say(language, "unchecked", why=replies.why(language, code))), None  # fmt: skip
+    again = policy.decide(intent, entities, requester, view)
+    # Still a change an approver may carry out: one that waits for them, or one now allowed even without them
+    # (the day's cap has reset since the card was posted).
+    still = (again.action == "confirm" or again.reason in EXECUTABLE_ESCALATIONS
+             or (again.action, again.tier) == ("act", "T1"))  # fmt: skip
+    then = card["snapshot"]["state"]
+    if not still or json.loads(json.dumps(facts.state(view))) != then:
+        decided("stale")
+        planned = plan(intent, entities, view, again) if still else None
+        fresh = db.insert(
+            agent.conn, "approvals", request_id=request["id"], priority=card["priority"],
+            created_at=now.isoformat(), args=card["args"], summary=card["summary"],
+            tool=planned["tool"] if planned else None, tier=card["tier"] if planned else None,
+            snapshot=snapshot_of("changed" if still else again.reason, planned, view),
+            deadline=policy.deadline(card["priority"], now).isoformat())  # fmt: skip
+        return core.Reply("confirm", card["tier"], say(language, "card.stale"),
+                          priority=card["priority"]), fresh  # fmt: skip
+
+    planned = card["snapshot"]["plan"]
+    call = tools.Call(f"card-{card_id}", actor.staff_id, now.isoformat(), auto=False)
+    decided("approved")
+    try:
+        made = run_plan(agent, request["id"], hostel, planned, call)
+    except core._Unconfirmed as unseen:
+        return core.Reply("escalate", card["tier"],
+                          say(language, "unconfirmed", booking=unseen.booking)), None  # fmt: skip
+    except tools.ToolError as error:
+        code = getattr(error, "code", type(error).__name__)
+        return core.Reply("escalate", card["tier"],
+                          say(language, "failed", why=replies.why(language, code))), None  # fmt: skip
+    line, cause, done = done_line(language, made)
+    return core.Reply("act", card["tier"], line, cause=cause, claims_done=done), None
+
+
+def tap(agent, event):
+    """A button tap that reaches the agent as an event: the latest card of this hostel."""
+    verb = {"tap_approve": "approve", "tap_reject": "reject"}.get(event.kind)
+    card_id = latest_card(agent.conn, event.group_hostel)
+    if verb is None or card_id is None:
+        return core.Reply("ignore")
+    reply, _ = decide_card(agent, card_id, event.sender, verb, event.received_at, event.text)
+    return reply

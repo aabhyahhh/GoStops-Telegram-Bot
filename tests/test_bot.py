@@ -535,3 +535,7 @@ def test_a_button_left_over_from_before_a_restart_does_nothing(button):
     assert "no longer points" in notice and alert
     assert card_of(conn)["state"] == "pending"
     assert len(left_over.encode()) <= 64, "Telegram's limit for button data"
+
+
+def test_the_gates_new_card_line_is_bold_too():
+    assert bot.to_html("Charged today: Rs 0") == "<b>Charged today:</b> Rs 0"

@@ -311,7 +311,7 @@ def today(now: datetime):
 # --- the pipeline: understand, decide, run tools, reply, log --------------------------------------------
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
-VERSIONS = {"v0": frozenset(), "v1": frozenset({"verify"})}
+VERSIONS = {"v0": frozenset(), "v1": frozenset({"verify", "gate", "once"})}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 STRICTEST_FIRST = ("escalate", "confirm", "refuse", "ask", "act", "ignore")
@@ -321,6 +321,7 @@ OUTCOMES = {
     "escalate": "escalated",
     "refuse": "refused",
     "ignore": "ignored",
+    "confirm": "escalated",  # a card waiting for an approver's tap
 }
 # A tool's refusal code, where the cause it points to has another name.
 FAILURE_CAUSES = {"payment_failed": "failed", "payment_processing": "processing"}
@@ -347,6 +348,7 @@ def combine(parts: list[Reply]) -> Reply:
     lead = min(parts, key=lambda r: STRICTEST_FIRST.index(r.decision))
     return Reply(
         lead.decision,
+        tier=lead.tier,
         text="\n".join(r.text for r in parts if r.text),
         asked=lead.asked,
         priority=min((r.priority for r in parts if r.priority), default=None),
@@ -361,8 +363,10 @@ class Agent:
     No policy gate, no read-back, no duplicate check, a fresh idempotency key every time. Each tool still
     checks its own preconditions, as any real API would.
 
-    v1 adds, so far: "verify", a read-back before anything is called done. `without` switches parts off,
-    to show that the tests and cases depend on them.
+    v1 adds "verify", a read-back before anything is called done; "gate", the permission rules of
+    agent/policy.py before anything runs, with approver cards (agent/gate.py); and "once", each delivery
+    handled once and an edited message never acted on again. `without` switches parts off, to show that the
+    tests and cases depend on them.
     """
 
     def __init__(self, conn, toolbox, llm, version: str = "v0", *, without=()):
@@ -373,7 +377,15 @@ class Agent:
         self.conn, self.toolbox, self.llm, self.version = conn, toolbox, llm, version
         self.on = VERSIONS[version] - set(without)
 
-    def handle(self, event: Event) -> Reply:
+    def handle(self, event: Event) -> Reply | None:
+        """The reply, or None for a delivery that has been handled before."""
+        from agent import gate  # here because the gate builds on this module
+
+        if "once" in self.on and self.conn.execute(
+                "SELECT 1 FROM requests WHERE update_id = ?", (event.update_id,)).fetchone():  # fmt: skip
+            log.info("[u%s] already handled: nothing to do", event.update_id)
+            return None
+        gated = "gate" in self.on
         started = time.monotonic()
         person = self.conn.execute("SELECT id, role FROM staff WHERE id = ?", (event.sender,)).fetchone()
         sender = person["id"] if person else None
@@ -387,32 +399,89 @@ class Agent:
         log.info('[u%s] message from %s in %s (%s): "%s"', tag,
                  f"{sender} ({person['role']})" if person else "unknown",
                  event.group_hostel or event.chat, event.kind, logs.safe(event.text))  # fmt: skip
+        if gated and event.sender != "bot" and event.kind.startswith("tap_"):
+            request_id = db.log_request(self.conn, **row)
+            return self._close(request_id, gate.tap(self, event), started)
         if event.sender == "bot" or event.kind.startswith("tap_"):  # never answer bots; v0 has no cards
             log.info("[u%s] from a bot or a button: no reply", tag)
             return self._close(db.log_request(self.conn, **row), Reply("ignore"), started)
+        if gated and event.chat != "hostel":  # rules 1 and 2: decided without reading the message
+            where = policy.View(chat=event.chat, group_hostel=event.group_hostel)
+            ruled = policy.decide("other", {}, gate.actor_for(self.conn, sender), where)
+            text = say(language, "refused.direct_message") if ruled.action == "refuse" else ""
+            return self._close(db.log_request(self.conn, **row), Reply(ruled.action, text=text), started)
+        # Safety words are raised whether or not the model can be read.
+        alarm = gated and bool(policy.SAFETY_WORDS.search(event.text))
         user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
                            devanagari=devanagari, message=event.text)  # fmt: skip
         try:
             found = understand(self.llm, system_prompt(self.version), user, understanding_schema())
-        except MalformedOutput:
+        except MalformedOutput as failure:
+            alarm = alarm or (gated and gate.unreadable_but_urgent(event.text, failure.raw))
             request_id = db.log_request(self.conn, **row, flags=["malformed_model_output"])
             log.warning("[u%s] req #%s the model's answer was unreadable twice: sending to a person", tag,
                         request_id)  # fmt: skip
-            self._escalate(request_id, event, "other", {}, "P2")
-            return self._close(request_id, Reply("escalate", text=say(language, "escalated"), priority="P2"),
+            priority, key = ("P0", "escalated.safety") if alarm else ("P2", "escalated")
+            self._escalate(request_id, event, "other", {}, priority)
+            return self._close(request_id, Reply("escalate", text=say(language, key), priority=priority),
                                started)  # fmt: skip
         except LLMUnavailable:
+            if alarm:
+                found = {"is_request": True, "language": language, "requests": [gate._safety_request()]}
+                return self._serve_all(found["requests"], event, sender, row, language, started)
             request_id = db.log_request(self.conn, **row, flags=["model_unavailable"])
             log.error("[u%s] req #%s the model is unavailable: staff asked to send it again", tag, request_id)
             reply = Reply("ask", text=say(language, "unavailable"), asked="unclear")
             return self._close(request_id, reply, started, outcome="failed")
-        if not found["is_request"] or not found["requests"]:
+        if gated:
+            wanted = gate.requests_to_serve(found, event.text)
+        else:
+            wanted = found["requests"] if found["is_request"] else []
+        safety = any(r["intent"] == "safety_event" for r in wanted)
+        if "once" in self.on and event.kind == "edit" and not safety and (done := self._acted_on(event)):
+            if not devanagari:
+                row["language"] = language = found["language"]
+            request_id = db.log_request(self.conn, **row, intent="edit_after_acting")
+            reply = Reply("act", text=say(language, "edit.already", done=done))
+            return self._close(request_id, reply, started)
+        if not wanted:
             request_id = db.log_request(self.conn, **row, intent="not_a_request")
             log.info("[u%s] req #%s not a request", tag, request_id)
             return self._close(request_id, Reply("ignore"), started)
         if not devanagari:
             row["language"] = language = found["language"]
-        return combine([self._serve(event, sender, row, language, r, started) for r in found["requests"]])
+        return self._serve_all(wanted, event, sender, row, language, started)
+
+    def _serve_all(self, wanted, event, sender, row, language, started) -> Reply:
+        if "gate" in self.on:
+            from agent import gate
+
+            return combine([gate.serve(self, event, sender, row, language, r, started, position)
+                            for position, r in enumerate(wanted)])  # fmt: skip
+        return combine([self._serve(event, sender, row, language, r, started) for r in wanted])
+
+    def _acted_on(self, event) -> str:
+        """What was said when this message changed something or posted a card; empty if it did neither."""
+        marks = ", ".join("?" * len(tools.WRITES))
+        carded = "EXISTS (SELECT 1 FROM approvals a WHERE a.request_id = r.id)"
+        changed = ("EXISTS (SELECT 1 FROM tool_calls t WHERE t.request_id = r.id AND t.error IS NULL "
+                   f"AND t.name IN ({marks}))")  # fmt: skip
+        rows = self.conn.execute(
+            "SELECT r.reply FROM requests r WHERE r.message_id = ? AND r.hostel_id IS ? AND r.chat_id IS ? "
+            f"AND ({carded} OR {changed}) ORDER BY r.id",
+            (event.message_id, event.group_hostel, event.chat_id, *tools.WRITES))  # fmt: skip
+        return " ".join(row["reply"] for row in rows if row["reply"])
+
+    def _open(self, row, wanted) -> int:
+        """The log row for one request the model found."""
+        entities = wanted["entities"]
+        request_id = db.log_request(
+            self.conn, **row, intent=wanted["intent"], entities={k: v for k, v in entities.items() if v},
+            missing_fields=wanted["missing_fields"], confidence=wanted["confidence"])  # fmt: skip
+        log.info("[u%s] req #%s understood: %s -> %s (confidence %s) %s", row["update_id"], request_id,
+                 wanted["intent"], wanted["action"], wanted["confidence"],
+                 logs.safe({k: v for k, v in entities.items() if v}))  # fmt: skip
+        return request_id
 
     def _close(self, request_id, reply, started, outcome=None) -> Reply:
         outcome = outcome or OUTCOMES[reply.decision]
@@ -426,13 +495,8 @@ class Agent:
     def _serve(self, event, sender, row, language, wanted, started) -> Reply:
         """One request: do what the model decided."""
         entities = wanted["entities"]
-        request_id = db.log_request(
-            self.conn, **row, intent=wanted["intent"], entities={k: v for k, v in entities.items() if v},
-            missing_fields=wanted["missing_fields"], confidence=wanted["confidence"])  # fmt: skip
+        request_id = self._open(row, wanted)
         action = wanted["action"]
-        log.info("[u%s] req #%s understood: %s -> %s (confidence %s) %s", row["update_id"], request_id,
-                 wanted["intent"], action, wanted["confidence"],
-                 logs.safe({k: v for k, v in entities.items() if v}))  # fmt: skip
         if action == "ignore":
             return self._close(request_id, Reply("ignore"), started)
         if action == "refuse":
@@ -482,12 +546,13 @@ class Agent:
                       priority=priority, cause=cause, claims_done=done)  # fmt: skip
         return self._close(request_id, reply, started, outcome="failed" if failed else None)
 
-    def _escalate(self, request_id, event, intent, entities, priority):
+    def _escalate(self, request_id, event, intent, entities, priority, **card):
+        """Post a card. `card` may add the gate's tool, tier and snapshot."""
         raised = event.received_at
         card_id = db.insert(self.conn, "approvals", request_id=request_id, priority=priority,
-                  created_at=raised.isoformat(),
-                  args={k: v for k, v in entities.items() if v}, summary=f"{intent}: {event.text}",
-                  deadline=policy.deadline(priority, raised).isoformat())  # fmt: skip
+                            created_at=raised.isoformat(), summary=f"{intent}: {event.text}",
+                            args={k: v for k, v in entities.items() if v},
+                            deadline=policy.deadline(priority, raised).isoformat(), **card)  # fmt: skip
         db.log_tool_call(self.conn, request_id, "escalate_to_human", {"intent": intent, "priority": priority})
         log.info("req #%s card #%s raised for the ops group: %s %s", request_id, card_id, priority, intent)
 

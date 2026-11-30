@@ -287,3 +287,51 @@ def test_smoke_runs_the_ten_agreed_cases():
                             text=True).stdout  # fmt: skip
     assert "--cases A1,A2,A3,A4a,A5,A6,E1a,G2,C1,K1" in recipe and "runs/r0" in recipe
     assert "--live" not in recipe
+
+
+# --- a later run reuses the earlier run's answers and records only what is new (R2 over R1) -----------------
+
+
+def saying(content):
+    calls = []
+
+    def live(messages, **params):
+        calls.append(messages)
+        return {"content": content, "prompt_tokens": 1, "completion_tokens": 1}
+
+    live.calls = calls
+    return live
+
+
+def files(directory):
+    return {p.name: p.read_bytes() for p in directory.glob("*.json")} if directory.exists() else {}
+
+
+OLD, NEW = [{"role": "user", "content": "old"}], [{"role": "user", "content": "new"}]
+
+
+def test_what_the_earlier_run_recorded_is_reused_and_left_untouched(tmp_path):
+    run.RecordedLLM(tmp_path / "r1", live=saying("first"), model="m")(OLD)
+    before = files(tmp_path / "r1")
+    live = saying("fresh")
+    later = run.RecordedLLM(tmp_path / "r2", base=tmp_path / "r1", live=live, model="m")
+    assert later(OLD)["content"] == "first" and live.calls == []
+    assert later(NEW)["content"] == "fresh" and len(live.calls) == 1
+    assert files(tmp_path / "r1") == before and len(files(tmp_path / "r2")) == 1
+
+
+def test_the_later_run_replays_without_a_key_from_both(tmp_path):
+    run.RecordedLLM(tmp_path / "r1", live=saying("first"), model="m")(OLD)
+    run.RecordedLLM(tmp_path / "r2", base=tmp_path / "r1", live=saying("fresh"), model="m")(NEW)
+    replay = run.RecordedLLM(tmp_path / "r2", base=tmp_path / "r1")
+    assert (replay(OLD)["content"], replay(NEW)["content"]) == ("first", "fresh")
+    with pytest.raises(run.MissingRecording):
+        replay([{"role": "user", "content": "never asked"}])
+
+
+def test_a_repeat_the_earlier_run_lacks_is_recorded_apart(tmp_path):
+    run.RecordedLLM(tmp_path / "r1", live=saying("first"), model="m")(OLD)
+    before = files(tmp_path / "r1")
+    later = run.RecordedLLM(tmp_path / "r2", base=tmp_path / "r1", live=saying("second"), model="m")
+    later.repeat = 1
+    assert later(OLD)["content"] == "second" and files(tmp_path / "r1") == before

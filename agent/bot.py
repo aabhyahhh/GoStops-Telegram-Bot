@@ -34,7 +34,7 @@ log = logging.getLogger("gostops.bot")
 BOLD = re.compile(
     r"^(?:Card #\d+.*"
     r"|(?:Hostel|From|Message|Type|Booking|Room|Guest|Locker|From bed|To room|To bed|Amount|Reason|Notes"
-    r"|Found|Why|Suggested|Deadline|Done|Not done|Ho gaya|Nahi hua|हो गया|नहीं हुआ):)"
+    r"|Found|Charged today|Why|Suggested|Deadline|Done|Not done|Ho gaya|Nahi hua|हो गया|नहीं हुआ):)"
     r"|(?<=[.।] )(?:Cause|Wajah|वजह):",  # the cause, in the middle of a reply
     re.MULTILINE,
 )
@@ -99,6 +99,10 @@ def _kind(message, edited: bool) -> str | None:
     return "text" if message.text else None
 
 
+def _decision_buttons(card_id: int) -> list:
+    return [[("Approve", f"approve:{card_id}"), ("Reject", f"reject:{card_id}")]]
+
+
 class Adapter:
     """`send(chat_id, text, reply_to=None, buttons=rows)` does the actual sending."""
 
@@ -157,6 +161,8 @@ class Adapter:
         self.seen.add(event.update_id)
         try:
             reply = self.agent.handle(event)
+            if reply is None:  # handled before: nothing to say
+                return
             after = buttons.follow_up(self.conn, event)
         except Exception:  # whatever broke, the person who asked must not be left in silence
             log.exception("could not handle update %s", event.update_id)
@@ -168,8 +174,8 @@ class Adapter:
             await self._deliver(event.chat_id, reply.text, reply_to=event.message_id, rows=rows,
                                 request_id=after.request_id)  # fmt: skip
         for card_id, text in after.cards:
-            rows = [[("Approve", f"approve:{card_id}"), ("Reject", f"reject:{card_id}")]]
-            await self._deliver(self.ops_chat, text, rows=rows, request_id=after.request_id)
+            await self._deliver(self.ops_chat, text, rows=_decision_buttons(card_id),
+                                request_id=after.request_id)  # fmt: skip
 
     async def on_button(self, update: Update, context=None) -> None:
         query = update.callback_query
@@ -180,7 +186,7 @@ class Adapter:
             return
         try:
             sender = self._staff(query.from_user.id)
-            pressed = buttons.press(self.conn, self.toolbox, sender, data, self.now())
+            pressed = buttons.press(self.conn, self.toolbox, sender, data, self.now(), agent=self.agent)
         except Exception:
             log.exception("could not handle a button press")
             await query.answer(say("english", "error"), show_alert=True)
@@ -194,6 +200,9 @@ class Adapter:
         if pressed.post:
             chat, reply_to, text = pressed.post
             await self._deliver(chat, text, reply_to=reply_to)
+        if pressed.card:
+            card_id, text = pressed.card
+            await self._deliver(self.ops_chat, text, rows=_decision_buttons(card_id))
 
     async def _deliver(self, chat_id, text, *, reply_to=None, rows=(), request_id=None) -> bool:
         """Send, retrying network trouble. A message Telegram rejects is not retried."""

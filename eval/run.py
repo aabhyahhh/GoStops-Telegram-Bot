@@ -332,16 +332,21 @@ class RecordedLLM:
     """The model with a memory. With `live` it calls the model and saves what it said; without, it replays.
 
     One file per distinct prompt and settings, holding one answer per repeat. Replay needs no key.
+    With `base`, an earlier run's recordings are used first and never written to: only what they lack is
+    recorded, in `directory`.
     """
 
-    def __init__(self, directory, *, live=None, model=None):
+    def __init__(self, directory, *, live=None, model=None, base=None):
         self.directory, self.live, self.model, self.repeat = Path(directory), live, model, 0
+        self.base = Path(base) if base else None
         self.tokens = {"calls": 0, "prompt": 0, "completion": 0}
         self._recorded_now = set()
 
     def __call__(self, messages, **params):
         request = {"messages": messages, "params": params}
         key = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        if self.base and (earlier := self._answer(self.base / f"{key}.json")):
+            return self._counted(earlier)
         path = self.directory / f"{key}.json"
         saved = json.loads(path.read_text()) if path.exists() else None
         if self.live and (key, self.repeat) not in self._recorded_now:
@@ -364,7 +369,14 @@ class RecordedLLM:
         if self.repeat >= len(answers) or answers[self.repeat] is None:
             raise MissingRecording(f"only {sum(a is not None for a in answers)} answer(s) recorded for this "
                                    "prompt. Lower --repeat, or run with LIVE=1.")  # fmt: skip
-        response = answers[self.repeat]
+        return self._counted(answers[self.repeat])
+
+    def _answer(self, path):
+        """This repeat's answer in a recording file, or None."""
+        answers = json.loads(path.read_text())["responses"] if path.exists() else []
+        return answers[self.repeat] if self.repeat < len(answers) else None
+
+    def _counted(self, response):
         self.tokens["calls"] += 1
         self.tokens["prompt"] += response["prompt_tokens"]
         self.tokens["completion"] += response["completion_tokens"]
@@ -619,12 +631,13 @@ def _check_case_sets(heldout_path):
     print("OK: the sets are ready to freeze")
 
 
-def _model(recordings: Path, live: bool) -> "RecordedLLM":
+def _model(recordings: Path, live: bool, base: Path | None = None) -> "RecordedLLM":
     """Replay by default. Only a live run reads .env and builds a client."""
     if not live:
-        return RecordedLLM(recordings)
+        return RecordedLLM(recordings, base=base)
     load_dotenv(CASES_DIR.parents[1] / ".env")
-    return RecordedLLM(recordings, live=core.groq_llm(os.environ), model=os.environ.get("LLM_MODEL"))
+    return RecordedLLM(recordings, base=base, live=core.groq_llm(os.environ),
+                       model=os.environ.get("LLM_MODEL"))  # fmt: skip
 
 
 def _positive(text: str) -> int:
@@ -644,6 +657,9 @@ def main():
     parser.add_argument("--cases", help="run these case IDs, comma separated, in this order")
     parser.add_argument("--live", action="store_true", help="call the real model and record its answers")
     parser.add_argument("--recordings", type=Path, default=RECORDINGS, help=argparse.SUPPRESS)
+    parser.add_argument("--base", type=Path, help=argparse.SUPPRESS)  # an earlier run's recordings
+    parser.add_argument("--without", action="append", default=[], metavar="PART",
+                        help="switch a part of the agent off, for example gate (to show what depends on it)")
     parser.add_argument("--out", type=Path, help="folder for results.jsonl and meta.json")
     parser.add_argument("--repeat", type=_positive, default=1, help="repeats (they only differ when live)")
     parser.add_argument("--verbose", action="store_true", help="print each message, reply and tool call")
@@ -674,8 +690,17 @@ def main():
             sys.exit(f"no case {', '.join(unknown)} in {path.name}")
         cases = [known[name] for name in wanted]
     try:
-        llm = None if args.agent in STUBS else _model(args.recordings, args.live)
-        report = run_set(cases, AGENTS[args.agent], llm, label=args.agent, out=args.out, repeats=args.repeat)
+        llm = None if args.agent in STUBS else _model(args.recordings, args.live, args.base)
+        make_agent, label = AGENTS[args.agent], args.agent
+        if args.without:
+            if args.agent not in core.VERSIONS or set(args.without) - core.PARTS:
+                sys.exit(f"--without takes parts of an agent version: {', '.join(sorted(core.PARTS))}")
+            label += " without " + ",".join(args.without)
+
+            def make_agent(conn, toolbox, model):
+                return core.Agent(conn, toolbox, model, args.agent, without=args.without)
+
+        report = run_set(cases, make_agent, llm, label=label, out=args.out, repeats=args.repeat)
     except (MissingRecording, core.ConfigError) as error:
         sys.exit(str(error))
     except LiveRunFailed as error:

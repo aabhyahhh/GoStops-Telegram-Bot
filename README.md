@@ -4,9 +4,15 @@ A Telegram agent for hostel ground staff. It handles tech and operations request
 bookings database, sends to a human what it must not do alone, and logs every request.
 Behaviour is defined in [SPEC.md](SPEC.md).
 
-**Work in progress.** `v0` is the baseline for measuring improvement. `v1` is being built: so far it only adds
-the read-back check, so that "done" is said when a fresh read shows the change. **Neither has the permission gate
-yet**, so both will make changes that must be refused or sent to a person. All data is invented.
+**Work in progress.** Two versions run from the same code. All data is invented.
+
+- `v0`, the baseline, has **no permission gate and no read-back check**: it makes changes that must be refused
+  or sent to a person. It is kept to measure against.
+- `v1` applies the permission rules in code before anything runs, says "done" only after reading the change
+  back, and lets an approver's **Approve** carry out what needs approval. It does not yet remember a
+  conversation, so a reply to its question is read on its own.
+
+Results: [runs/SUMMARY.md](runs/SUMMARY.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Setup
 
@@ -22,13 +28,14 @@ cp .env.example .env
 |---|---|
 | `GROQ_API_KEY`, `LLM_MODEL` | the CLI, the bot and live eval runs |
 | `TELEGRAM_BOT_TOKEN`, `OPS_CHAT_ID` | the bot only |
-| `AGENT_VERSION` | optional; empty means `v0` |
+| `AGENT_VERSION` | optional: `v1` for the safe version; empty means `v0` |
 
 ## Without any key
 
 ```sh
 make test lint
 make smoke        # replays recorded model answers over 10 cases
+make r1 r2        # replays v0 and v1 over all 164 dev cases, 3 times each
 ```
 
 ## Try it in the terminal

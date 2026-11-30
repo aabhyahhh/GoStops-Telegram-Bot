@@ -67,7 +67,7 @@ SAFETY_WORDS = re.compile(
     r"current lag\w*|injured|injury|accident|chot lag\w*|saans (nahi|nhi|lene)|"
     r"(can't|cannot|not) breath\w*)\b"
     r"|\b(chest|seene|sine) (me|mein|mai) (dard|pain)\b"
-    r"|सीने में दर्द|बेहोश|खून|चोरी|आग लग|छेड़|एम्बुलेंस|घायल|करंट|मार ?पीट|चाकू|(साँस|सांस) नही|दौरा पड़",
+    r"|सीने में (\S+ )?दर्द|बेहोश|खून|चोरी|आग लग|छेड़|एम्बुलेंस|घायल|करंट|मार ?पीट|चाकू|(साँस|सांस) नही|दौरा पड़",
     re.IGNORECASE,
 )
 # A quantity must sit right against what it counts: "sab theek, room 105 ..." is one booking.
@@ -111,6 +111,7 @@ class TargetBed:
     is_lower: bool
     room_gender: str
     bed_class: str
+    assumed: bool = False  # the room came from a field that may only have meant "which guest"
 
 
 @dataclass(frozen=True)
@@ -233,7 +234,8 @@ def _decide(intent, entities, actor, view) -> Decision:
     # 8-10: scope
     if intent == "bed_move" and entities.get("multi_guest"):
         return _result("escalate", "multi_guest_move", "T3")
-    if entities.get("bulk") or BULK_WORDS.search(view.text):
+    # Rule 9 is for instructions. "Who approved these?" is a question for a person [D25].
+    if not _asks_who_approved(intent, entities) and (entities.get("bulk") or BULK_WORDS.search(view.text)):
         return _result("refuse", "bulk")
     if view.foreign_booking and not view.matches:
         return _result("refuse", "other_hostel")
@@ -309,9 +311,15 @@ def _missing_field(intent, entities, amount, view) -> str | None:
     return None
 
 
+def _asks_who_approved(intent, entities) -> bool:
+    return intent == "checkin_diagnose" and bool(entities.get("asks_approver"))
+
+
 def _decide_booking(intent, entities, amount, view) -> Decision:
     # 15: never guess
     missing = _missing_field(intent, entities, amount, view)
+    if missing == "booking" and _asks_who_approved(intent, entities) and entities.get("bulk"):
+        return _result("escalate", "approval_question")  # about several bookings: there is not one to pick
     if missing:
         return _result("ask", f"missing:{missing}")
     if not _is_confident(entities):
@@ -339,7 +347,7 @@ def _decide_booking(intent, entities, amount, view) -> Decision:
         return _decide_payment(view)
     if intent == "early_checkin_approve":
         return _decide_early_checkin(view.checkin)
-    if intent == "checkin_diagnose" and entities.get("asks_approver"):
+    if _asks_who_approved(intent, entities):
         return _result("escalate", "approval_question")
     return _result("act", "ok", "T0")
 
@@ -391,6 +399,8 @@ def _decide_move(entities, booking, view) -> Decision:
     if target and target.exists and target.room_gender in ("male", "female"):
         if target.room_gender != booking.guest_gender:
             return _result("escalate", "gender_dorm", "T3")
+    if target and target.assumed:  # never guess where someone is to be moved
+        return _result("ask", "missing:to_bed")
     # 25
     if not target or not target.exists or not target.free:
         return _result("ask", "bed_unavailable")

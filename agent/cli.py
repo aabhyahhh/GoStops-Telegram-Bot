@@ -39,10 +39,13 @@ def chat(lines, out, conn, agent, toolbox, *, hostel: str, sender: str, now) -> 
             if data is None:
                 say_(HELP)
                 continue
-            pressed = buttons.press(conn, toolbox, sender, data, now())
+            pressed = buttons.press(conn, toolbox, sender, data, now(), agent=agent)
             say_(f"({pressed.notice})")
             if pressed.post:
                 say_(f"agent, in the thread: {pressed.post[2]}")
+            if pressed.card:
+                card_id, card = pressed.card
+                say_(f"--- posted to the ops group ---\n{card}\n(/approve {card_id} or /reject {card_id})")
             continue
         count += 1
         event = core.Event(count, count, "hostel", hostel, sender, "text", text, now(), now())
@@ -53,7 +56,8 @@ def chat(lines, out, conn, agent, toolbox, *, hostel: str, sender: str, now) -> 
             say_(f"error: {type(error).__name__}: {error}")
             continue
         last_request, last_undo = after.request_id, after.undo_action or last_undo
-        say_(f"agent [{reply.decision}]: {reply.text}" if reply.decision != "ignore" else "agent: (no reply)")
+        silent = reply is None or reply.decision == "ignore"
+        say_("agent: (no reply)" if silent else f"agent [{reply.decision}]: {reply.text}")
         for card_id, card in after.cards:
             say_(f"--- posted to the ops group ---\n{card}\n(/approve {card_id} or /reject {card_id})")
         if after.undo_action:

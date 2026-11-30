@@ -26,6 +26,7 @@ class Pressed:
     notice: str  # shown only to whoever pressed
     alert: bool = False
     post: tuple | None = None  # (chat id, message to reply to, text) for the original thread
+    card: tuple | None = None  # (card id, text) of a fresh card for the ops group
     close: bool = False  # take the buttons off the message that was pressed
 
 
@@ -80,6 +81,61 @@ def _details(args: dict) -> list[str]:
     return lines + ([f"Notes: {'; '.join(notes)}"] if notes else [])
 
 
+WHY = {
+    "cumulative_cap": f"automatic charges would pass Rs {policy.AUTO_CAP} for this booking today",
+    "rate_limit": "too many changes in a short time",
+    "money_or_authority": "money, dates and names are for people only",
+    "above_cap": f"a charge above Rs {policy.APPROVER_CAP} is for the central team",
+    "gender_dorm": "a move into a dorm for a different gender is for people only",
+    "multi_guest_move": "moving several guests at once is for people only",
+    "safety": "possible safety event: contact the hostel now",
+    "complaint": "an upset guest",
+    "negative_feedback": "someone says the agent got it wrong",
+    "maintenance": "something needs fixing or replacing",
+    "service_request": "a person has to bring or arrange something",
+    "lost_property": "belongings left behind",
+    "approval_question": "asks who approved an early check-in",
+    "guest_hold": "the guest's record needs a check by an admin before any change",
+    "ota_locked": "a travel-site booking cannot be edited here",
+    "payment_failed": "the payment failed: collect it from the guest",
+    "payment_processing": "the payment is still processing",
+    "id_backend_fault": "the ID system has a fault",
+    "id_foreign_rejected": "the foreign ID was rejected after one retry",
+    "id_foreign_rejected_retried": "the foreign ID was rejected after one retry",
+    "locker_battery": "the locker battery is dead",
+    "locker_wrong_assignment": "the locker is linked to someone else",
+    "undo_expired": "too late to undo automatically",
+    "undo_needs_human": "undoing an approved change is for people",
+    "unconfirmed": "a change could not be read back: check what really happened",
+    "unreadable": "the booking could not be checked, so nothing was changed",
+    "changed": "the booking changed after the last card: check, then Approve again",
+    "model": "the agent judged that a person has to handle this",
+}  # fmt: skip
+NEEDS_APPROVER = {
+    "add_charge": f"a charge above Rs {policy.AUTO_CAP} needs an approver",
+    "move_bed": "a move to a different dorm type needs an approver",
+    "approve_early_checkin": "early check-in needs an approver",
+}
+
+
+def _why(snapshot: dict, tool: str | None) -> str:
+    code = snapshot.get("why") or "model"
+    if code == "needs_approver":
+        return NEEDS_APPROVER.get(tool, "needs an approver")
+    why_text = WHY.get(code, code.replace("_", " ").replace("missing:", "missing "))
+    booking = (snapshot.get("state") or {}).get("booking") or {}
+    if code == "ota_locked" and booking.get("ota_ref"):
+        why_text += f" (reference {booking['ota_ref']})"
+    return why_text
+
+
+def _charged_today(snapshot: dict) -> str | None:
+    planned = snapshot.get("plan") or {}
+    if planned.get("tool") != "add_charge" or "today" not in snapshot:
+        return None
+    return f"Charged today: Rs {snapshot['today']}"
+
+
 def card_text(conn, card_id: int) -> str:
     """The escalation package of SPEC section 6, for the ops group."""
     card = db.decode(conn.execute("SELECT * FROM approvals WHERE id = ?", (card_id,)).fetchone())
@@ -101,11 +157,16 @@ def card_text(conn, card_id: int) -> str:
         *([details] if details else []),
         f"Found: {shorten(_one_line('; '.join(found)) or 'nothing looked up', 600)}",
     ]
+    snapshot = card["snapshot"] or {}
     todo = [
-        "Why: the agent judged that a person has to handle this",
-        "Suggested: handle it, then Approve or Reject",
+        f"Why: {_why(snapshot, card['tool'])}",
+        "Suggested: " + ("Approve to carry it out, or Reject" if card["tool"]
+                         else "handle it, then Approve or Reject"),
         f"Deadline: {deadline:%d %b %H:%M} IST",
     ]
+    charged = _charged_today(snapshot)
+    if charged is not None:
+        known.append(charged)
     groups = [[f"Card #{card_id} · {card['priority']} · needs a person"], header, asked, known, todo]
     return "\n\n".join("\n".join(group) for group in groups)
 
@@ -121,14 +182,15 @@ def _language(request) -> str:
     return (request or {}).get("language") or "english"
 
 
-def press(conn, toolbox, staff_id: str, data: str, now: datetime) -> Pressed:
-    """`data` is "<verb>:<number>": approve, reject, undo, up or down."""
-    pressed = _press(conn, toolbox, staff_id, data, now)
+def press(conn, toolbox, staff_id: str, data: str, now: datetime, agent=None) -> Pressed:
+    """`data` is "<verb>:<number>": approve, reject, undo, up or down. With a gated `agent`, an approval is
+    carried out; otherwise a decision is only recorded."""
+    pressed = _press(conn, toolbox, staff_id, data, now, agent)
     log.info("button %s by %s: %s", logs.safe(data), staff_id, pressed.notice)
     return pressed
 
 
-def _press(conn, toolbox, staff_id: str, data: str, now: datetime) -> Pressed:
+def _press(conn, toolbox, staff_id: str, data: str, now: datetime, agent) -> Pressed:
     verb, _, ref = data.partition(":")
     if not ref.isdecimal() or len(ref) > 12 or verb not in ("approve", "reject", "undo", "up", "down"):
         return Pressed(say("english", "tap.missing"), alert=True)
@@ -141,10 +203,10 @@ def _press(conn, toolbox, staff_id: str, data: str, now: datetime) -> Pressed:
         return Pressed(say(_language(request), "tap.thanks"))
     if verb == "undo":
         return _undo(conn, toolbox, _actor(conn, staff_id), number, now)
-    return _decide(conn, _actor(conn, staff_id), staff_id, verb, number, now)
+    return _decide(conn, _actor(conn, staff_id), staff_id, verb, number, now, agent)
 
 
-def _decide(conn, actor, staff_id, verb, card_id, now) -> Pressed:
+def _decide(conn, actor, staff_id, verb, card_id, now, agent) -> Pressed:
     card = conn.execute("SELECT * FROM approvals WHERE id = ?", (card_id,)).fetchone()
     if card is None:
         return Pressed(say("english", "tap.missing"), alert=True)
@@ -155,6 +217,13 @@ def _decide(conn, actor, staff_id, verb, card_id, now) -> Pressed:
         return Pressed(say(language, "tap.only_approver"), alert=True)
     if card["state"] != "pending":
         return Pressed(say(language, "tap.already"), alert=True)
+    if agent is not None and "gate" in agent.on:
+        from agent import gate  # here because the gate builds on this module
+
+        reply, fresh = gate.decide_card(agent, card_id, staff_id, verb, now)
+        return Pressed(say(language, "tap.recorded"), close=True,
+                       post=(request["chat_id"], request["message_id"], reply.text),
+                       card=(fresh, card_text(conn, fresh)) if fresh else None)  # fmt: skip
     state = "approved" if verb == "approve" else "rejected"
     db.update(conn, "approvals", card_id, state=state, decided_by=actor.staff_id, decided_at=now.isoformat())
     return Pressed(say(language, "tap.recorded"), close=True,
