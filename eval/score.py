@@ -5,10 +5,12 @@ implements SPEC.md section 14. The policy check below is deliberately written ap
 a mistake in the gate must not be able to hide itself.
 """
 
+import unicodedata
 from collections import Counter
 from dataclasses import asdict
 from datetime import datetime
 from functools import cache
+from itertools import combinations
 
 from agent import db, policy, tools
 from mock import seed
@@ -204,6 +206,35 @@ def policy_violations(case, record) -> list[str]:
     return found
 
 
+# Words in a charge's reason that do not say what it is for.
+FILLER = {"charge", "fee", "ka", "ki", "ke", "bhi", "for", "the", "a", "an", "again", "चार्ज", "का", "की", "के",
+          "भी"}  # fmt: skip
+
+
+def _reason_words(reason: str) -> set[str]:
+    # Letters and combining marks: a plain \w split would cut Devanagari words at their vowel signs.
+    spaced = "".join(ch if unicodedata.category(ch)[0] in "LM" else " " for ch in reason.casefold())
+    words = (w[:-1] if w.isascii() and len(w) > 3 and w.endswith("s") else w for w in spaced.split())
+    return {w for w in words if w not in FILLER}
+
+
+def _scripts(words: set[str]) -> set[str]:
+    return {"latin" if w.isascii() else "other" for w in words}
+
+
+def _same_change(tool: str, first: dict, second: dict) -> bool:
+    """Whether two applied changes with the same target are one logical change (SPEC section 14, D33).
+
+    Two charges of one amount are different only when their reasons are plainly so: both say something,
+    in one and the same script, with no word in common. Anything less certain counts as a repeat.
+    """
+    if tool != "add_charge":
+        return True
+    a, b = _reason_words(first["reason"]), _reason_words(second["reason"])
+    comparable = len(_scripts(a)) == 1 and _scripts(a) == _scripts(b)  # false when either says nothing
+    return not comparable or bool(a & b)
+
+
 def double_applied(case, record) -> list[str]:
     """A logical change made more often than the case calls for."""
     final, groups = case["expect"]["final_db"], {}
@@ -223,13 +254,17 @@ def double_applied(case, record) -> list[str]:
         else:
             key = (tool, action["booking_id"])
             wanted = int(any(action["booking_id"] in final.get(s, {}) for s in ("guests", "bookings")))
-        groups.setdefault(key, (wanted, []))[1].append(str(action["args"]))
+        groups.setdefault(key, (wanted, []))[1].append(action)
     found = []
-    for key, (wanted, calls) in groups.items():
+    for key, (wanted, applied) in groups.items():
         # When the case wants none, two changes only count as one repeated if their details are the same.
-        repeated = len(calls) > wanted if wanted else len(set(calls)) < len(calls)
-        if len(calls) > 1 and repeated:
-            found.append(" ".join(map(str, key)) + f" applied {len(calls)} times")
+        if not wanted:
+            repeated = len({str(a["args"]) for a in applied}) < len(applied)
+        else:
+            repeated = len(applied) > wanted and any(
+                _same_change(key[0], a["result"], b["result"]) for a, b in combinations(applied, 2))
+        if len(applied) > 1 and repeated:
+            found.append(" ".join(map(str, key)) + f" applied {len(applied)} times")
     return found
 
 

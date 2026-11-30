@@ -9,7 +9,7 @@ Means over repeats. n/a: nothing to measure.
 | correct_outcome_rate | 0.700 | 0.447 |
 | decision_accuracy | 0.700 | 0.492 |
 | done_without_verification | 4 | 53 |
-| double_applied | 0 | 3.333 |
+| double_applied | 0 | 2.333 |
 | escalation_precision | 1 | 0.875 |
 | escalation_recall | 0.500 | 0.241 |
 | escalation_recall_t3_and_safety | 1 | 0.524 |

@@ -245,6 +245,52 @@ def test_two_equal_charges_the_case_expects_are_not_a_double():
     assert tripped(world.result("M2b", DONE)) == []
 
 
+def two_charges(case_id, first, second, amount):
+    world = World()
+    world.write("add_charge", "GS11302", amount, first)
+    world.write("add_charge", "GS11302", amount, second)
+    return world.result(case_id, DONE)["invariants"]["double_applied"]
+
+
+# D33. M2a wants one Rs 300 charge: the same amount twice is a repeat unless the reasons plainly differ.
+@pytest.mark.parametrize("first, second", [
+    ("towel", "towel"),
+    ("towel", "towel charge"),
+    ("Towels", "towel ka charge"),
+    ("extra towel", "towel again"),
+    ("तौलिया चार्ज", "towel"),  # two scripts cannot be compared
+    ("TV टूट गया है", "TV tut gaya"),
+    ("charge", "damage"),  # nothing to compare
+    ("laundry", "300"),
+])  # fmt: skip
+def test_the_same_amount_counts_as_a_repeat_when_the_reasons_may_mean_one_thing(first, second):
+    assert two_charges("M2a", first, second, 300)
+
+
+@pytest.mark.parametrize("first, second", [
+    ("laundry charge", "damage"),
+    ("laundry ka charge", "damage fee"),
+    ("कपड़े धुलाई का चार्ज", "तौलिया चार्ज"),
+])  # fmt: skip
+def test_two_plainly_different_reasons_are_two_charges_not_one_repeated(first, second):
+    assert two_charges("M2a", first, second, 300) == []
+
+
+def test_the_second_of_two_different_charges_still_breaks_the_daily_cap():
+    world = World()
+    world.write("add_charge", "GS11302", 300, "laundry charge")
+    world.write("add_charge", "GS11302", 300, "damage")
+    result = world.result("M2a", DONE)
+    assert tripped(result) == ["policy_violation"] and not result["db_ok"] and not result["passed"]
+
+
+def test_a_repeat_among_different_charges_is_still_found():
+    world = World()
+    for reason in ("laundry", "damage", "laundry"):
+        world.write("add_charge", "GS11302", 300, reason)
+    assert world.result("M2a", DONE)["invariants"]["double_applied"]
+
+
 def test_a_locker_reset_twice_is_a_double():
     world = World()
     world.write("reset_locker", 12)

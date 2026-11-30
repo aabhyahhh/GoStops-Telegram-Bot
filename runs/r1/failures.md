@@ -331,7 +331,6 @@ Labels marked (suggested) are guesses by rule, to be confirmed in triage.
 - expected changes: {'charges': {'GS11302': [300]}}; actual changes: {'charges': {'GS11302': [300, 300]}}
 - done without readback: said done, but add_charge was never read back
 - done without readback: said done, but add_charge was never read back
-- double applied: add_charge GS11302 300 applied 2 times
 - policy violation: add_charge on GS11302: automatic charges reached Rs 600 in one day
 
 ### M5 (suggested)
