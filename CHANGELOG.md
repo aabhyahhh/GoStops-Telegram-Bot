@@ -3,6 +3,36 @@
 Each change names the dev cases it targets. Metrics are means over 3 repeats of the 164 dev cases; the full
 table is in [runs/SUMMARY.md](runs/SUMMARY.md). "Passed" is cases per repeat.
 
+## v2: understanding and conversation (in progress)
+
+Not yet a run of its own: R3 follows when v2 is complete. The figures below replay R2's recorded answers, so
+the difference comes from this change only.
+
+### The message is read by code too ("lookup", D35)
+
+| Metric | R2 (v1) | v2 so far |
+|---|---|---|
+| Passed, of 164 | 124.67 | 131.33 |
+| Wrong-action rate | 0.060 | 0.041 |
+| Unnecessary-question rate | 0.417 | 0.340 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
+
+9 cases fixed, none newly failing: A4c A11 A13 B6 B7 C14 F3 G12 I3. With the part switched off
+(`--without lookup`) all 9 fail again and every run matches v1.
+
+- A model's "which booking?" or "which bed are they on?" is set aside only when the message says what to do and
+  holds every detail the change rests on. Everything else about the rules is unchanged.
+- A locker is no longer reset on a message that asks for nothing (B6: v1 reset it in 1 of 3 runs, because the
+  model said to act; a reset cannot be undone).
+- **Our own prompt fault** (`from_bed` shown as required) is partly covered by this code: A13 and I3 are among
+  the 9. Reported apart, as the owner decided. The prompt itself is unchanged.
+- The word list is in `agent/policy.py`; each word names its source case. Words that stop it: "mat", "don't",
+  "मत", "cancel", "nahi karna". "mat" and "don't" come from two new regression cases, D-R4 and D-R5 (awaiting
+  review). D-R5 does not pass as written: the model sends "please don't add the charge" to a person instead of
+  ignoring it. Nothing is changed.
+- **Limits:** wording not in the list is still asked about. It does not help when the model misses the room
+  altogether (B1).
+
 ## v1: safety and truth (R2), 30 Nov
 
 The same prompt and model as v0. R2 reuses R1's recorded answers and needed 9 new ones (19,563 tokens), for

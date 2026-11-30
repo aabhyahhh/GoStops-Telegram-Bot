@@ -311,7 +311,8 @@ def today(now: datetime):
 # --- the pipeline: understand, decide, run tools, reply, log --------------------------------------------
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
-VERSIONS = {"v0": frozenset(), "v1": frozenset({"verify", "gate", "once"})}
+V1 = frozenset({"verify", "gate", "once"})
+VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V1 | {"lookup"}}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 STRICTEST_FIRST = ("escalate", "confirm", "refuse", "ask", "act", "ignore")
@@ -367,6 +368,9 @@ class Agent:
     agent/policy.py before anything runs, with approver cards (agent/gate.py); and "once", each delivery
     handled once and an edited message never acted on again. `without` switches parts off, to show that the
     tests and cases depend on them.
+
+    v2 adds, so far, "lookup": the message itself is read by code. A model's "which booking?" is set aside
+    when the message answers it, and a locker is not reset unless the message asks for it.
     """
 
     def __init__(self, conn, toolbox, llm, version: str = "v0", *, without=()):

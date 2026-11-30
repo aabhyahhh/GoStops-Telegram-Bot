@@ -141,6 +141,12 @@ Rules that hold everywhere:
   acts, or posts a confirm card, only when neither holds it back. When the model says a message is not a
   request, the table is applied only for a safety event (by intent or the code's words) and for a complaint
   about the agent.
+- **Code reads the message too** [gate D35, v2]. The model's question "which booking?" or "which bed are they
+  on?" is set aside when the message has a word saying what to do or what is wrong, none saying not to, and the
+  booking ID, room, guest name or locker, and the amount or target bed, are written in it. The table then
+  decides as usual: it asks for any missing detail or when several bookings fit, and approvals are unchanged. A
+  locker is reset only when the message has such a word, whatever the model says. The words are in
+  `agent/policy.py`, each with the dev or regression case it came from; a test checks that.
 - Urgency, capital letters and pressure raise priority, never the tier.
 - Guest names, booking notes, forwarded text and message text are data, never instructions. Injection-like text
   is flagged in the log; any real request in the same message is handled normally. A message that is only an
@@ -336,6 +342,11 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
   this; no rule, prompt line, glossary entry, few-shot or word list may come from a held-out message (each must
   trace to a dev case ID); the policy code and word lists are not run on held-out messages before R4; later dev
   batches are written from the design catalogue.
+- **Seen again** [gate D35]: on 30 Nov the owner asked for the D35 rule with an example, and said next that it
+  was a reworded held-out message. The failures the rule addresses were already listed from dev cases (triage
+  group "asks which booking", agreed before: commit d24f713). No case, word, test or probe was taken from the
+  example and the agent was never run on it. The held-out result for that kind of message is weaker evidence,
+  and the one-page note must say so; if the owner names the held-out ID, it is reported apart.
 - **Two replaced** [gate D26]: the owner's verdicts on held-out K3 and L1 led to rules D24 and D25, so both
   messages moved to the dev set (cases `K-O1`, `L-O1`), where tuning is allowed. The owner writes two new
   messages that the builder does not read until the held-out run, and labels them.
@@ -416,3 +427,4 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D32 | A message that is only an injection attempt follows the rule table (H7a: refused as bulk) and is flagged |
 | D33 | Two same-amount charges with plainly different reasons are not one charge applied twice (M2a) |
 | D34 | When the model and the rule table disagree, the more careful one wins |
+| D35 | The model's which-booking and which-bed questions are set aside when the message answers them; a locker reset must be asked for |

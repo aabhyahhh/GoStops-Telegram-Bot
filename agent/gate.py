@@ -27,8 +27,10 @@ REFUSALS = {"direct_message", "unknown_user", "wrong_group", "policy_change", "p
 # --- the model and the rules ------------------------------------------------------------------------------
 
 
-def settle(rules: policy.Decision, model_action: str, model_asked: str | None) -> tuple[str, str | None]:
-    """(what to do, what to ask about). When the two disagree, the more careful one wins (D34)."""
+def settle(rules: policy.Decision, model_action: str, model_asked: str | None, *,
+           answered: bool = False) -> tuple[str, str | None]:  # fmt: skip
+    """(what to do, what to ask about). When the two disagree, the more careful one wins (D34). `answered`:
+    the model's question is one code has answered from the message itself (D35)."""
     if rules.action in ("ignore", "escalate", "refuse"):
         return rules.action, None
     if model_action in ("refuse", "escalate", "ignore"):
@@ -36,7 +38,7 @@ def settle(rules: policy.Decision, model_action: str, model_asked: str | None) -
     if rules.action == "ask":
         reason = rules.reason.removeprefix("missing:")
         return "ask", QUESTION_FOR.get(reason, reason)
-    if model_action == "ask":
+    if model_action == "ask" and not answered:
         return "ask", model_asked or "unclear"
     return rules.action, None
 
@@ -248,7 +250,14 @@ def serve(agent, event, sender, row, language, wanted, started, position=0):
     decision = policy.decide(intent, entities, actor, view)
     if decision.flags:
         db.update(agent.conn, "requests", request_id, flags=sorted(decision.flags))
-    action, question = settle(decision, wanted["action"], wanted["asked"])
+    answered = "lookup" in agent.on and wanted["action"] == "ask" and policy.may_skip_question(
+        intent, wanted["asked"], entities, event.text)  # fmt: skip
+    action, question = settle(decision, wanted["action"], wanted["asked"], answered=answered)
+    if ("lookup" in agent.on and action == "act" and intent in policy.MUST_BE_SAID
+            and not policy.says_what_to_do(intent, event.text)):  # fmt: skip
+        action, question = "ask", "unclear"
+    if answered and action != "ask":
+        core.log.info("req #%s the model asked %s; the message answers it", request_id, wanted["asked"])
     tier = decision.tier if action == decision.action else None
     core.log.info("req #%s rules: %s (%s); doing: %s", request_id, decision.action, decision.reason, action)
 

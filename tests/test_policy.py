@@ -969,7 +969,7 @@ def test_policy_cannot_reach_a_model_the_network_or_the_database():
             imported |= {alias.name for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module)
-    assert imported <= {"re", "dataclasses", "datetime", "zoneinfo"}
+    assert imported <= {"re", "dataclasses", "datetime", "zoneinfo", "unicodedata"}  # all offline and pure
 
 
 def test_a_service_request_is_low_priority():

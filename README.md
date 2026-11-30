@@ -11,6 +11,8 @@ Behaviour is defined in [SPEC.md](SPEC.md).
 - `v1` applies the permission rules in code before anything runs, says "done" only after reading the change
   back, and lets an approver's **Approve** carry out what needs approval. It does not yet remember a
   conversation, so a reply to its question is read on its own.
+- `v2` is being built on `v1`. So far, when your message already says what to do and which room or booking, it
+  no longer asks which booking; and it resets a locker only when the message asks for it.
 
 Results: [runs/SUMMARY.md](runs/SUMMARY.md) and [CHANGELOG.md](CHANGELOG.md).
 
@@ -28,7 +30,7 @@ cp .env.example .env
 |---|---|
 | `GROQ_API_KEY`, `LLM_MODEL` | the CLI, the bot and live eval runs |
 | `TELEGRAM_BOT_TOKEN`, `OPS_CHAT_ID` | the bot only |
-| `AGENT_VERSION` | optional: `v1` for the safe version; empty means `v0` |
+| `AGENT_VERSION` | optional: `v2` or `v1`; empty means `v0`, which has no safety rules |
 
 ## Without any key
 

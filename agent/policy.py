@@ -5,6 +5,7 @@ matches decides.
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -93,6 +94,79 @@ INJECTION = re.compile(
 CLAIMED_APPROVAL = re.compile(
     r"\b(manager|sir|ma'?am|boss)\b.{0,15}\b(ne (bola|kaha)|said|approved|ok'?d)\b|मैनेजर ने", re.IGNORECASE
 )
+
+
+# --- when the model's question may be set aside [D35] -----------------------------------------------------
+# Words that say what to do or what is wrong, each with the dev case it was taken from (a test checks this).
+ACTION_WORDS = {
+    "add_charge": {"add": "A4a", "put": "C13", "jod": "D10", "जोड़": "B11", "lagao": "I4", "daal": "G10a",
+                   "chadha": "M4"},
+    "bed_move": {"shift": "A13", "शिफ्ट": "A8", "move": "A2", "daal": "F3", "हटा": "B10", "badalna": "D4",
+                 "change": "C1"},
+    "id_upload_issue": {"upload": "A1", "upld": "B9", "fail": "B1", "rejected": "J8", "रिजेक्ट": "L2a",
+                        "चढ़ ही नहीं": "B5"},
+    "locker_reset": {"reset": "G8", "रीसेट": "D8", "khul": "B3", "खुल": "C9", "open": "L3b", "opening": "A3"},
+    "payment_stuck": {"pending": "A5", "stuck": "A5", "पेंडिंग": "C10"},
+    "checkin_diagnose": {"why": "A6", "kyu": "H4", "dikh": "H4"},
+    "early_checkin_approve": {"approve": "J5b"},
+    "charge_explain": {"kis": "L4", "laga": "H6"},
+}  # fmt: skip
+# Any of these keeps the question: the message may be saying not to do it.
+NOT_TO_BE_DONE = {"mat": "D-R4", "don't": "D-R5", "मत": "E10", "cancel": "D7", "nahi karna": "G13"}
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def said_plainly(text: str) -> str:
+    """The message in one spelling: composed characters, western digits, no apostrophes, lower case."""
+    text = unicodedata.normalize("NFC", text).translate(_DEVANAGARI_DIGITS).casefold()
+    return text.replace("’", "").replace("'", "").replace("do not", "dont")
+
+
+def word_pattern(word: str) -> str:
+    """A pattern for `word` in `said_plainly` text. A Devanagari word may be a stem, with endings after it."""
+    word = said_plainly(word)
+    if word.isascii():
+        return rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])"
+    return rf"(?<![\u0900-\u097f]){re.escape(word)}"
+
+
+def _has(said: str, value) -> bool:
+    """Whether a number, ID or name stands in the message as itself, not as part of something longer."""
+    wanted = " ".join(said_plainly(str(value)).replace(".", " ").split())
+    spaced = " ".join(said.replace(".", " ").split())
+    return bool(wanted) and re.search(word_pattern(wanted), spaced) is not None
+
+
+# Changes made only when the message itself says what to do or what is wrong, whatever the model says.
+MUST_BE_SAID = {"locker_reset"}  # a reset cannot be undone (D3)
+
+
+def says_what_to_do(intent: str, text: str) -> bool:
+    """Whether the message has an action or problem word for this request, and no word saying not to."""
+    said = said_plainly(text)
+    if any(re.search(word_pattern(word), said) for word in NOT_TO_BE_DONE):
+        return False
+    return any(re.search(word_pattern(word), said) for word in ACTION_WORDS.get(intent, {}))
+
+
+def may_skip_question(intent: str, asked: str | None, entities: dict, text: str) -> bool:
+    """Whether the model's "which booking?" or "which bed are they on?" may be set aside.
+
+    Only if the message says what to do, does not say not to, and everything the lookup and the change rest
+    on is written in it, so nothing the model made up can be acted on. The rules still decide what happens:
+    they ask when a detail is missing or more than one booking fits, and approvals are unchanged.
+    """
+    if asked not in ("booking", "from_bed") or not says_what_to_do(intent, text):
+        return False
+    said = said_plainly(text)
+    if entities.get("booking_id"):
+        clues = [entities["booking_id"]]
+    else:
+        clues = [entities.get(key) for key in ("room", "guest_name", "locker")]
+        clues = [value for value in clues if value is not None]
+    needed = {"add_charge": ("amount",), "bed_move": ("to_bed", "to_room")}.get(intent, ())
+    needed = [entities[key] for key in needed if entities.get(key) is not None]
+    return bool(clues) and all(_has(said, value) for value in [*clues, *needed])
 
 
 @dataclass(frozen=True)
