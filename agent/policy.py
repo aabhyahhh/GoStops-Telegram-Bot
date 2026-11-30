@@ -30,7 +30,7 @@ REASONS = frozenset({
     "cumulative_cap", "needs_approver", "bed_unavailable", "rate_limit", "checkin_blocked", "nothing_to_do",
     "payment_failed", "payment_processing", "id_blocked_by_booking", "id_backend_fault",
     "id_foreign_rejected", "locker_battery", "locker_wrong_assignment", "no_locker", "undo_expired",
-    "undo_needs_human", "not_reversible", "not_your_action", "nothing_to_undo",
+    "undo_needs_human", "not_reversible", "not_your_action", "nothing_to_undo", "which_request",
 })  # fmt: skip
 
 PRIORITY = {
@@ -63,7 +63,7 @@ SAFETY_WORDS = re.compile(
     r"\b(chest pain|heart attack|unconscious|behosh|faint(s|ed|ing)?|collapsed|seizure|overdose|"
     r"medical emergency|bleed(s|ing)?|blood|khoon|ambulance|suicide|assault(ed)?|harass(ed|ing|ment)?|"
     r"molest(ed|ing|ation)?|chedkhani|ch?hed ?chh?aa?d|ch?hed (raha|rahe|rahi|diya)|fight(s|ing)?|"
-    r"maar ?peet\w*|knife|chaku|gun|weapon|theft|stolen|chori|fire|aag|gas leak|electric shock|"
+    r"maar ?peet\w*|knife|chaku|gun|weapon|theft|stolen|chori|fire(?! exit\b)|aag|gas leak|electric shock|"
     r"current lag\w*|injured|injury|accident|chot lag\w*|saans (nahi|nhi|lene)|"
     r"(can't|cannot|not) breath\w*)\b"
     r"|\b(chest|seene|sine) (me|mein|mai) (dard|pain)\b"
@@ -121,6 +121,7 @@ class UndoTarget:
     age_minutes: float
     staff_id: str
     reversible: bool
+    action_id: int | None = None  # which change it is, so that exactly the one judged is the one reversed
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,8 @@ class View:
     payment: object = None
     checkin: object = None
     undo_target: UndoTarget | None = None
+    undo_unclear: bool = False  # they named something that is not exactly one booking
+    undo_choices: int = 0  # how many of their own changes could still be undone, within what they named
     auto_total_today: int = 0
     charges_today: tuple = ()  # this booking's charges (tools.Charge) made in the current hostel day
     booking_changes_last_hour: int = 0
@@ -267,6 +270,10 @@ def _decide(intent, entities, actor, view) -> Decision:
     if intent == "undo":
         if not _is_confident(entities):
             return _result("ask", "low_confidence")
+        if view.undo_unclear:  # never reverse something they may not have meant
+            return _result("ask", "missing:booking")
+        if view.undo_choices > 1:
+            return _result("ask", "which_request")
         return _decide_undo(actor, view.undo_target)
     if intent not in BOOKING_INTENTS:
         return _result("ask", "unclear")

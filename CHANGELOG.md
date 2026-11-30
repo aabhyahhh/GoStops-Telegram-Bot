@@ -51,6 +51,32 @@ on average), policy violations return to 12.33, and the run is rejected.
 answers: H7a expects a refusal (D32), and two charges with plainly different reasons are not one applied twice
 (D33, M2a). R1's double-applied count went from 3.33 to 2.33 and its false-trigger rate from 0.167 to 0.091.
 
+### v1 re-verification, 30 Nov
+
+Checked again before building on it: a fresh clone without keys, 6,000 random conversations judged by the
+scorer's own permission check (2,216 changes, no violation), and what the score does not measure. R2's totals
+are unchanged by these fixes, which shows how little the score saw of them.
+
+| Fault in v1 | Fix | Cases |
+|---|---|---|
+| "Undo" naming room 105 reversed the other booking's charge (v0 does too) | An undo that names a booking, room, guest or locker reverses only that one's change, or asks | D-R1 |
+| A booking ID in lower case found nothing to undo | Looked up in capitals; the change judged is the one reversed | D-R2 |
+| "Undo" with two changes fitting took the latest | Asks which (SPEC section 3) | D-R3 D10 |
+| "The fire exit sign is broken" paged on-call as an emergency (P0) | "fire exit" is not a safety word; every other fire still is | J11 |
+| A payment that could not be checked got the model's urgency | A guest who may be stuck is P1 | K11 |
+| Replies to an edit or to a button tap had no risk tier | Tier set | E8 I2 I5 |
+
+D-R1 to D-R3 are in `eval/cases/regression.jsonl` (awaiting the owner's review) and replay in the tests.
+
+**Known and not fixed** (the score does not show these):
+
+- **Reply language.** The model calls 52 of 279 roman Hinglish answers "english", so staff are answered in
+  English. v0 does the same. The owner's rule D8 leaves English or Hinglish to the model.
+- **Whole answers thrown away.** The model sometimes wants to ask for a "room" or "guest name", which the
+  answer format does not allow, so the answer counts as unreadable and goes to a person. Safe, but wrong. F6,
+  J3 and I4 pass in R2 only because of this.
+- Urgency still differs in C-O1, F6, G4b, J3 and M-O1 (the above, or the model's own reading).
+
 ## v0: the baseline (R1), 30 Nov
 
 No permission rules, no read-back, no duplicate check. 43 of 164 passed; rejected, as a baseline should be.

@@ -840,6 +840,10 @@ TABLE = [
         undo_target=undo_target(),
     ),
     row("D6-nothing-to-undo", "undo", "refuse", None, "nothing_to_undo", matches=()),
+    row("D3-two-changes-fit-ask-which", "undo", "ask", None, "which_request", matches=(),
+        undo_target=undo_target(), undo_choices=2),  # fmt: skip
+    row("D3-named-nothing-that-is-one-booking", "undo", "ask", None, "missing:booking", matches=(),
+        undo_unclear=True),  # fmt: skip
 ]
 
 

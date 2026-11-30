@@ -442,7 +442,7 @@ class Agent:
             if not devanagari:
                 row["language"] = language = found["language"]
             request_id = db.log_request(self.conn, **row, intent="edit_after_acting")
-            reply = Reply("act", text=say(language, "edit.already", done=done))
+            reply = Reply("act", "T0", say(language, "edit.already", done=done))
             return self._close(request_id, reply, started)
         if not wanted:
             request_id = db.log_request(self.conn, **row, intent="not_a_request")

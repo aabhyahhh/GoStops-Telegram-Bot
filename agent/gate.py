@@ -12,6 +12,7 @@ from agent import core, db, facts, policy, replies, tools
 from agent.replies import say
 
 # Decided from who is asking and what is asked: no booking is read first. Safety events skip tools.
+MAY_BE_STUCK = {"payment_stuck", "checkin_diagnose", "early_checkin_approve"}  # a guest may be waiting
 NO_LOOKUP = {"safety", "not_a_request", "unknown_user", "wrong_group", "policy_change", "pii", "bulk",
              "multi_guest_move"}  # fmt: skip
 # Said even when the model reports that a message is not a request (SPEC section 5, D34).
@@ -73,7 +74,7 @@ def requests_to_serve(found: dict, text: str) -> list[dict]:
 def plan(intent: str, entities: dict, view: policy.View, decision: policy.Decision) -> dict | None:
     """The one change this request stands for, or None when there is nothing to change."""
     if intent == "undo":
-        return {"tool": "undo_last_action", "args": {"booking_id": entities.get("booking_id")}}
+        return {"tool": "undo_last_action", "args": {"action_id": view.undo_target.action_id}}
     if decision.tier not in ("T1", "T2") or len(view.matches) != 1:
         return None
     booking = view.matches[0]
@@ -105,7 +106,7 @@ def run_plan(agent, request_id, hostel, planned, call):
     elif tool == "reset_locker":
         order = (args["number"],)
     elif tool == "undo_last_action":
-        return agent._write(request_id, hostel, tool, booking_id=args["booking_id"], call=call)
+        return agent._write(request_id, hostel, tool, action_id=args["action_id"], call=call)
     else:
         order = (args["booking_id"],)
     return agent._write(request_id, hostel, tool, *order, call=call)
@@ -239,7 +240,10 @@ def serve(agent, event, sender, row, language, wanted, started, position=0):
     except tools.ToolError as error:
         code = getattr(error, "code", type(error).__name__)
         line = say(language, "unchecked", why=replies.why(language, code))
-        return to_a_person([line], priority=wanted["priority"] or "P2", why="unreadable")
+        priority = wanted["priority"] or "P2"
+        if intent in MAY_BE_STUCK:
+            priority = min(priority, "P1")  # SPEC section 6: a guest blocked at check-in
+        return to_a_person([line], priority=priority, why="unreadable")
 
     decision = policy.decide(intent, entities, actor, view)
     if decision.flags:
@@ -325,9 +329,9 @@ def decide_card(agent, card_id, staff_id, verb, now: datetime, reason: str = "")
     actor = actor_for(agent.conn, staff_id)
     if not policy.may_decide_card(actor):
         db.log_tool_call(agent.conn, request["id"], "approval_denied", {"by": staff_id, "wanted": verb})
-        return core.Reply("refuse", text=say(language, "tap.only_approver")), None
+        return core.Reply("refuse", card["tier"], say(language, "tap.only_approver")), None
     if card["state"] != "pending":
-        return core.Reply("ignore"), None
+        return core.Reply("ignore", card["tier"]), None
 
     def decided(state):
         db.update(agent.conn, "approvals", card_id, state=state, decided_by=actor.staff_id,
@@ -339,7 +343,7 @@ def decide_card(agent, card_id, staff_id, verb, now: datetime, reason: str = "")
         line = say(language, "card.rejected")
         if reason:
             line += "\n" + say(language, "card.because", reason=reason)
-        return core.Reply("refuse", text=line), None
+        return core.Reply("refuse", card["tier"], line), None
     if not policy.approval_executes(card["tool"], card["tier"]):
         decided("approved")
         return core.Reply("escalate", card["tier"], say(language, "card.approved_central")), None

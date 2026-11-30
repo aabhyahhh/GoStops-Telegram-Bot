@@ -20,7 +20,7 @@ def _bookings(read, hostel, intent, entities) -> tuple[tuple, bool]:
             return (), True
         except tools.NotFound:
             return (), False
-    if intent not in policy.BOOKING_INTENTS | {"service_request"}:
+    if intent not in policy.BOOKING_INTENTS | {"service_request", "undo"}:
         return (), False
     clues = {"room": entities.get("room"), "name": entities.get("guest_name"),
              "locker": entities.get("locker")}  # fmt: skip
@@ -78,13 +78,39 @@ def _recent_changes(conn, column: str, value, now: datetime) -> list[str]:
     return [r["created_at"] for r in rows if datetime.fromisoformat(r["created_at"]) <= now]
 
 
+def _age(moment: str, now: datetime) -> float:
+    return (now - datetime.fromisoformat(moment)).total_seconds() / 60
+
+
 def _undo_target(conn, hostel, staff_id, booking_id, now) -> policy.UndoTarget | None:
     found = tools.find_undo_target(conn, hostel, staff_id, booking_id=booking_id)
     if found is None:
         return None
     row = conn.execute("SELECT * FROM actions WHERE id = ?", (found.id,)).fetchone()
-    age = (now - datetime.fromisoformat(row["created_at"])).total_seconds() / 60
-    return policy.UndoTarget(row["tool"], bool(row["auto"]), age, row["staff_id"], row["undo"] is not None)
+    return policy.UndoTarget(row["tool"], bool(row["auto"]), _age(row["created_at"], now), row["staff_id"],
+                             row["undo"] is not None, row["id"])  # fmt: skip
+
+
+def _undo_choices(conn, hostel, staff_id, booking_id, now) -> int:
+    """How many of this person's changes could be undone right now (SPEC sections 3 and 7)."""
+    rows = conn.execute(
+        "SELECT a.created_at, a.booking_id FROM actions a JOIN bookings b ON b.id = a.booking_id "
+        "WHERE b.hostel_id = ? AND a.staff_id IS ? AND a.auto = 1 AND a.undo IS NOT NULL "
+        "AND a.undone_at IS NULL AND a.tool != 'undo_last_action'", (hostel, staff_id))  # fmt: skip
+    return sum(
+        _age(row["created_at"], now) <= policy.UNDO_MINUTES and booking_id in (None, row["booking_id"])
+        for row in rows
+    )
+
+
+def _undo_facts(conn, hostel, staff_id, entities, matches, foreign, now) -> dict:
+    """Which change an undo means. If they named a booking, room, guest or locker, only that one counts."""
+    named = any(entities.get(k) is not None for k in ("booking_id", "room", "guest_name", "locker"))
+    if named and len(matches) != 1:
+        return {"undo_unclear": not foreign}
+    booking_id = matches[0].id if named else None
+    return {"undo_target": _undo_target(conn, hostel, staff_id, booking_id, now),
+            "undo_choices": _undo_choices(conn, hostel, staff_id, booking_id, now)}  # fmt: skip
 
 
 def gather(conn, read, *, intent, entities, staff_id, group_hostel, text, now) -> policy.View:
@@ -95,7 +121,7 @@ def gather(conn, read, *, intent, entities, staff_id, group_hostel, text, now) -
         made = _recent_changes(conn, "staff_id", staff_id, now)
         seen["staff_changes_today"] = sum(_today(moment, now) for moment in made)
     if intent == "undo":
-        seen["undo_target"] = _undo_target(conn, group_hostel, staff_id, entities.get("booking_id"), now)
+        seen |= _undo_facts(conn, group_hostel, staff_id, entities, matches, foreign, now)
     if len(matches) != 1:
         return policy.View(**seen)
     booking = matches[0]
