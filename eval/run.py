@@ -8,6 +8,7 @@ One JSON object per line. Blank lines and lines starting with # are ignored.
 import argparse
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -648,6 +649,8 @@ def main():
         sys.exit(f"no held-out file at {args.heldout}")
     if args.validate:
         return _check_case_sets(args.heldout)
+    if not args.live:  # the cases inject faults on purpose; a live run still shows real trouble
+        logging.getLogger("gostops").addHandler(logging.NullHandler())
 
     named = {"dev": CASES_DIR / "dev.jsonl", "heldout": args.heldout or CASES_DIR / "heldout.jsonl"}
     path = named.get(args.set, Path(args.set))

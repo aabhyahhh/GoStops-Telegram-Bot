@@ -8,7 +8,7 @@ import pytest
 from telegram import Update
 from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter, TimedOut
 
-from agent import bot, buttons, core, db, replies, tools
+from agent import bot, buttons, core, db, logs, replies, tools
 from tests.chat import HOSTEL_CHAT, IDS, OPS_CHAT, charge, clock, request, understood, world
 
 REFUND = understood(request("money_authority", "escalate", ["escalate_to_human"], priority="P2"))
@@ -339,9 +339,9 @@ def test_an_unexpected_error_still_gets_an_honest_reply_and_the_bot_carries_on(c
 
 
 def test_the_library_that_prints_request_urls_is_silenced_because_they_contain_the_token():
-    bot.configure_logging()
-    assert logging.getLogger("httpx").level >= logging.WARNING
-    assert logging.getLogger("httpcore").level >= logging.WARNING
+    logs.configure()
+    for name in ("httpx", "httpcore", "httpx2", "httpcore2"):  # the model client uses the second pair
+        assert logging.getLogger(name).level >= logging.WARNING, name
 
 
 def test_starting_without_a_token_or_ops_group_names_the_setting():
@@ -430,7 +430,7 @@ def test_a_second_copy_stops_before_it_touches_the_running_ones_database(monkeyp
     live.write_text("the running copy's database")
     monkeypatch.setattr(bot, "LIVE_DB", live)
     monkeypatch.setattr(bot, "load_dotenv", lambda *a, **k: None)  # keeps real keys out of the test run
-    monkeypatch.setattr(bot, "configure_logging", lambda: None)
+    monkeypatch.setattr(logs, "configure", lambda path: None)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "not-a-token")
     monkeypatch.setenv("OPS_CHAT_ID", str(OPS_CHAT))
     running = db.claim(live.with_suffix(".lock"))

@@ -20,7 +20,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter
 from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filters
 
-from agent import buttons, core, db
+from agent import buttons, core, db, logs
 from agent.replies import say
 from mock import faults, seed
 
@@ -72,13 +72,6 @@ def settings(env) -> tuple[str, int]:
     return env["TELEGRAM_BOT_TOKEN"], int(env["OPS_CHAT_ID"])
 
 
-def configure_logging() -> None:
-    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
-    # These log every request URL, and Telegram's URLs contain the bot token.
-    for name in ("httpx", "httpcore"):
-        logging.getLogger(name).setLevel(logging.WARNING)
-
-
 def report_setup(conn, local_staff: Path, ops_chat: int) -> None:
     """Say at startup what the bot listens to: a group that is not set up is ignored without a word."""
     if not local_staff.exists():
@@ -120,6 +113,10 @@ class Adapter:
         row = self.conn.execute("SELECT id FROM staff WHERE telegram_id = ?", (telegram_id,)).fetchone()
         return row["id"] if row else "unknown"
 
+    def _place(self, chat_id: int) -> str:
+        row = self.conn.execute("SELECT id FROM hostels WHERE chat_id = ?", (chat_id,)).fetchone()
+        return row["id"] if row else "a private chat"
+
     def event_from(self, update: Update) -> core.Event | None:
         """None for anything the agent must not see: other chats, bots, ops talk, service messages."""
         message = update.effective_message
@@ -127,7 +124,12 @@ class Adapter:
             return None
         hostel = self.conn.execute("SELECT id FROM hostels WHERE chat_id = ?", (message.chat.id,)).fetchone()
         private = message.chat.type == "private"
-        if message.chat.id == self.ops_chat or (hostel is None and not private):
+        if message.chat.id == self.ops_chat:
+            log.info("[u%s] ignored a message in the ops group: only buttons count there", update.update_id)
+            return None
+        if hostel is None and not private:
+            log.info("[u%s] ignored a message from a group that is not set up (chat %s)", update.update_id,
+                     message.chat.id)  # fmt: skip
             return None
         kind = _kind(message, update.edited_message is not None)
         if kind is None:
@@ -147,7 +149,10 @@ class Adapter:
 
     async def on_message(self, update: Update, context=None) -> None:
         event = self.event_from(update)
-        if event is None or event.update_id in self.seen:
+        if event is None:
+            return
+        if event.update_id in self.seen:
+            log.info("[u%s] already handled: Telegram delivered it again", event.update_id)
             return
         self.seen.add(event.update_id)
         try:
@@ -170,6 +175,7 @@ class Adapter:
         query = update.callback_query
         data, _, session = (query.data or "").rpartition("@")
         if session != self.session:
+            log.info("ignored a button from an earlier run of the bot (%s)", logs.safe(data))
             await query.answer(say("english", "tap.missing"), show_alert=True)
             return
         try:
@@ -191,21 +197,24 @@ class Adapter:
 
     async def _deliver(self, chat_id, text, *, reply_to=None, rows=(), request_id=None) -> bool:
         """Send, retrying network trouble. A message Telegram rejects is not retried."""
+        where = "ops group" if chat_id == self.ops_chat else self._place(chat_id)
         text = buttons.shorten(text, LONGEST_MESSAGE)
         rows = [[(label, f"{data}@{self.session}") for label, data in row] for row in rows]
         for attempt in range(SEND_ATTEMPTS):
             try:
                 await self.send(chat_id, text, reply_to=reply_to, buttons=rows)
+                log.info("sent to %s (request #%s)", where, request_id or "-")
                 return True
             except BadRequest as error:  # a subclass of NetworkError, so it has to come first
                 log.error("Telegram rejected a message: %s", error)
                 break
             except RetryAfter as error:
                 asked = error.retry_after  # seconds today, a timedelta in a later library version
-                wait = asked.total_seconds() if hasattr(asked, "total_seconds") else asked
-            except NetworkError:
-                wait = 2**attempt
+                wait, problem = asked.total_seconds() if hasattr(asked, "total_seconds") else asked, error
+            except NetworkError as error:
+                wait, problem = 2**attempt, error
             if attempt < SEND_ATTEMPTS - 1:
+                log.warning("could not send to %s (%s): retrying in %ss", where, type(problem).__name__, wait)
                 await self.sleep(wait)
         log.error("undelivered message to chat %s", chat_id)
         if request_id is not None:
@@ -228,7 +237,7 @@ async def on_error(update, context) -> None:
 
 def main() -> None:
     load_dotenv(ROOT / ".env")
-    configure_logging()
+    logs.configure(logs.LOG_FILE)
     token, ops_chat = settings(os.environ)
     # Taken first: a second copy that rebuilt the database would leave the first unable to write to it.
     lock = db.claim(LIVE_DB.with_suffix(".lock"))  # held until this process ends
@@ -252,6 +261,7 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(adapter.on_button))
     application.add_error_handler(on_error)
     log.info("agent %s is listening. Mock data only. Press Ctrl+C to stop.", agent.version)
+    log.info("this log is also saved to %s", logs.LOG_FILE.relative_to(ROOT))
     # Messages sent while the bot was off are skipped until it can judge how old they are (v2).
     application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 

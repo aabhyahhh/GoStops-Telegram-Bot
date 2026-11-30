@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
         "hostel.db",
         "gostops-live.lock",
         "gostops-live.lock-journal",
+        "logs/bot.log",
+        "logs/bot.log.1",
         ".venv/x",
         ".claude/settings.local.json",
     ],

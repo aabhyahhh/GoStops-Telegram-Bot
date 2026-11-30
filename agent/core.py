@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import logging
 import math
 import re
 import time
@@ -11,8 +12,11 @@ from pathlib import Path
 
 import openai
 
-from agent import db, policy, replies, tools
+from agent import db, logs, policy, replies, tools
 from agent.replies import say
+
+log = logging.getLogger("gostops.agent")
+model_log = logging.getLogger("gostops.model")
 
 DECISIONS = {"ignore", "ask", "act", "confirm", "escalate", "refuse"}
 IST = policy.IST
@@ -86,6 +90,7 @@ def groq_llm(env, *, sdk=None, sleep=time.sleep):
     def llm(messages, **settings):
         limited = outages = 0
         while True:
+            started = time.monotonic()
             try:
                 result = sdk.chat.completions.create(model=env["LLM_MODEL"], messages=messages, **settings)
                 break
@@ -93,13 +98,19 @@ def groq_llm(env, *, sdk=None, sleep=time.sleep):
                 if limited == RATE_LIMIT_RETRIES:
                     raise LLMUnavailable("still over the rate limit after retrying") from error
                 asked = error.response.headers.get("retry-after")
-                sleep(float(asked) if asked else 2**limited)
+                wait = float(asked) if asked else 2**limited
                 limited += 1
+                model_log.warning("rate limit hit: waiting %gs (retry %d of %d)", wait, limited,
+                                  RATE_LIMIT_RETRIES)  # fmt: skip
+                sleep(wait)
             except (openai.APIConnectionError, openai.InternalServerError) as error:
                 if outages == OUTAGE_RETRIES:
                     raise LLMUnavailable("the model service cannot be reached") from error
-                sleep(2**outages)
                 outages += 1
+                wait = 2 ** (outages - 1)
+                model_log.warning("call failed (%s): retrying in %ss (retry %d of %d)", type(error).__name__,
+                                  wait, outages, OUTAGE_RETRIES)  # fmt: skip
+                sleep(wait)
             except openai.NotFoundError as error:
                 model = env["LLM_MODEL"]
                 raise ConfigError(f"Groq does not know the model in LLM_MODEL ({model}). It may have been "
@@ -113,8 +124,12 @@ def groq_llm(env, *, sdk=None, sleep=time.sleep):
                 body = error.body if isinstance(error.body, dict) else {}
                 if body.get("code") not in UNUSABLE_ANSWER:
                     raise
+                model_log.warning("unusable answer (%s)", body["code"])
                 return {"content": body.get("failed_generation") or "", "prompt_tokens": 0,
                         "completion_tokens": 0}  # fmt: skip
+        used = result.usage
+        model_log.info("model answered in %.1fs (%d prompt, %d completion tokens)",
+                       time.monotonic() - started, used.prompt_tokens, used.completion_tokens)  # fmt: skip
         return {"content": result.choices[0].message.content or "",
                 "prompt_tokens": result.usage.prompt_tokens,
                 "completion_tokens": result.usage.completion_tokens}  # fmt: skip
@@ -180,6 +195,7 @@ def understand(llm, system: str, user: str, schema: dict) -> dict:
     first = llm(messages, **settings)["content"]
     value = _parsed(first, schema)
     if value is None:
+        model_log.warning("the answer does not fit the schema: asking once for a repair")
         messages += [{"role": "assistant", "content": first},
                      {"role": "user", "content": "That was not valid JSON for the schema. "
                                                  "Reply with the corrected JSON only."}]  # fmt: skip
@@ -351,7 +367,12 @@ class Agent:
                "raw_text": event.text, "update_id": event.update_id, "message_id": event.message_id,
                "chat_id": event.chat_id,
                "agent_version": self.version, "turns": 1, "language": language}  # fmt: skip
+        tag = event.update_id  # ties these lines to the "req" lines that follow
+        log.info('[u%s] message from %s in %s (%s): "%s"', tag,
+                 f"{sender} ({person['role']})" if person else "unknown",
+                 event.group_hostel or event.chat, event.kind, logs.safe(event.text))  # fmt: skip
         if event.sender == "bot" or event.kind.startswith("tap_"):  # never answer bots; v0 has no cards
+            log.info("[u%s] from a bot or a button: no reply", tag)
             return self._close(db.log_request(self.conn, **row), Reply("ignore"), started)
         user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
                            devanagari=devanagari, message=event.text)  # fmt: skip
@@ -359,24 +380,31 @@ class Agent:
             found = understand(self.llm, system_prompt(self.version), user, understanding_schema())
         except MalformedOutput:
             request_id = db.log_request(self.conn, **row, flags=["malformed_model_output"])
+            log.warning("[u%s] req #%s the model's answer was unreadable twice: sending to a person", tag,
+                        request_id)  # fmt: skip
             self._escalate(request_id, event, "other", {}, "P2")
             return self._close(request_id, Reply("escalate", text=say(language, "escalated"), priority="P2"),
                                started)  # fmt: skip
         except LLMUnavailable:
             request_id = db.log_request(self.conn, **row, flags=["model_unavailable"])
+            log.error("[u%s] req #%s the model is unavailable: staff asked to send it again", tag, request_id)
             reply = Reply("ask", text=say(language, "unavailable"), asked="unclear")
             return self._close(request_id, reply, started, outcome="failed")
         if not found["is_request"] or not found["requests"]:
             request_id = db.log_request(self.conn, **row, intent="not_a_request")
+            log.info("[u%s] req #%s not a request", tag, request_id)
             return self._close(request_id, Reply("ignore"), started)
         if not devanagari:
             row["language"] = language = found["language"]
         return combine([self._serve(event, sender, row, language, r, started) for r in found["requests"]])
 
     def _close(self, request_id, reply, started, outcome=None) -> Reply:
-        db.update(self.conn, "requests", request_id, decision=reply.decision,
-                  outcome=outcome or OUTCOMES[reply.decision], reply=reply.text,
-                  latency_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
+        outcome = outcome or OUTCOMES[reply.decision]
+        latency = int((time.monotonic() - started) * 1000)
+        db.update(self.conn, "requests", request_id, decision=reply.decision, outcome=outcome,
+                  reply=reply.text, latency_ms=latency)  # fmt: skip
+        log.info("req #%s finished: decision=%s outcome=%s in %d ms", request_id, reply.decision, outcome,
+                 latency)  # fmt: skip
         return reply
 
     def _serve(self, event, sender, row, language, wanted, started) -> Reply:
@@ -386,6 +414,9 @@ class Agent:
             self.conn, **row, intent=wanted["intent"], entities={k: v for k, v in entities.items() if v},
             missing_fields=wanted["missing_fields"], confidence=wanted["confidence"])  # fmt: skip
         action = wanted["action"]
+        log.info("[u%s] req #%s understood: %s -> %s (confidence %s) %s", row["update_id"], request_id,
+                 wanted["intent"], action, wanted["confidence"],
+                 logs.safe({k: v for k, v in entities.items() if v}))  # fmt: skip
         if action == "ignore":
             return self._close(request_id, Reply("ignore"), started)
         if action == "refuse":
@@ -433,22 +464,28 @@ class Agent:
 
     def _escalate(self, request_id, event, intent, entities, priority):
         raised = event.received_at
-        db.insert(self.conn, "approvals", request_id=request_id, priority=priority,
+        card_id = db.insert(self.conn, "approvals", request_id=request_id, priority=priority,
                   created_at=raised.isoformat(),
                   args={k: v for k, v in entities.items() if v}, summary=f"{intent}: {event.text}",
                   deadline=policy.deadline(priority, raised).isoformat())  # fmt: skip
         db.log_tool_call(self.conn, request_id, "escalate_to_human", {"intent": intent, "priority": priority})
+        log.info("req #%s card #%s raised for the ops group: %s %s", request_id, card_id, priority, intent)
 
     def _tool(self, request_id, name, /, *args, **kwargs):  # positional-only: find_booking takes `name=`
         """Every tool call goes through here, so every one is logged, failed ones included."""
         bound = inspect.signature(tools.REGISTRY[name][0]).bind_partial(None, *args, **kwargs).arguments
         logged = {k: v for k, v in bound.items() if k not in ("conn", "hostel_id", "call")}
+        started = time.monotonic()
         try:
             result = self.toolbox.call(name, *args, **kwargs)
         except tools.ToolError as error:
-            db.log_tool_call(self.conn, request_id, name, logged,
-                             error=getattr(error, "code", type(error).__name__))  # fmt: skip
+            code = getattr(error, "code", type(error).__name__)
+            db.log_tool_call(self.conn, request_id, name, logged, error=code)
+            log.info("req #%s tool %s failed: %s (%s) %s", request_id, name, type(error).__name__, code,
+                     logs.safe(logged))  # fmt: skip
             raise
+        log.info("req #%s tool %s ok in %d ms %s", request_id, name, (time.monotonic() - started) * 1000,
+                 logs.safe(logged))  # fmt: skip
         plain = [asdict(r) for r in result] if isinstance(result, list) else asdict(result)
         db.log_tool_call(self.conn, request_id, name, logged, result=plain)
         return result

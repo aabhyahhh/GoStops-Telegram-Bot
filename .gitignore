@@ -11,3 +11,4 @@ __pycache__/
 .DS_Store
 mock/staff.local.json
 docs/review/
+logs/

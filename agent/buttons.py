@@ -4,11 +4,14 @@ A press never goes through the model, and who may press is checked here in every
 are the one controlled path to a decision, so they are never part of the baseline's loosened behaviour.
 """
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
-from agent import db, policy, tools
+from agent import db, logs, policy, tools
 from agent.replies import say, why
+
+log = logging.getLogger("gostops.buttons")
 
 
 @dataclass(frozen=True)
@@ -120,6 +123,12 @@ def _language(request) -> str:
 
 def press(conn, toolbox, staff_id: str, data: str, now: datetime) -> Pressed:
     """`data` is "<verb>:<number>": approve, reject, undo, up or down."""
+    pressed = _press(conn, toolbox, staff_id, data, now)
+    log.info("button %s by %s: %s", logs.safe(data), staff_id, pressed.notice)
+    return pressed
+
+
+def _press(conn, toolbox, staff_id: str, data: str, now: datetime) -> Pressed:
     verb, _, ref = data.partition(":")
     if not ref.isdecimal() or len(ref) > 12 or verb not in ("approve", "reject", "undo", "up", "down"):
         return Pressed(say("english", "tap.missing"), alert=True)

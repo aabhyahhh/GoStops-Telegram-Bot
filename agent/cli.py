@@ -11,7 +11,7 @@ from datetime import datetime
 
 from dotenv import load_dotenv
 
-from agent import buttons, core, db
+from agent import buttons, core, db, logs
 from mock import faults, seed
 
 HELP = ("Type a message as you would in the hostel group. Commands: /approve N, /reject N, /undo, /up, "
@@ -81,7 +81,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Chat with the hostel ops agent over mock data.")
     parser.add_argument("--hostel", choices=sorted(seed.HOSTELS), default="H1")
     parser.add_argument("--as", dest="role", choices=ROLES, default="staff", help="who you are")
+    parser.add_argument("--logs", action="store_true", help="also print the activity log (to stderr)")
     args = parser.parse_args()
+    if args.logs:
+        logs.configure()
     sender = _sender(args.hostel, args.role)
     load_dotenv()
     conn = db.connect()

@@ -67,6 +67,44 @@ The startup log lists the hostel groups it listens to. It ignores every other gr
 while it was off. The mock data is rebuilt on every start, and buttons on messages from an earlier run stop
 working.
 
+## Logs
+
+The bot prints what it is doing and saves the same lines to `logs/bot.log`. To watch from another terminal:
+
+```sh
+tail -f logs/bot.log
+```
+
+In the console chat, add `--logs` to print the lines (to stderr, not saved to a file).
+
+One message, from arrival to reply (shortened):
+
+```
+gostops.agent: [u1] message from u1 (staff) in H1 (text): "Add Rs 200 towel charge to room 105"
+gostops.model: model answered in 2.1s (1806 prompt, 295 completion tokens)
+gostops.agent: [u1] req #1 understood: add_charge -> act (confidence 0.99) {"room": "105", "amount": 200, ...}
+gostops.agent: req #1 tool find_booking ok in 0 ms {"room": "105"}
+gostops.agent: req #1 tool add_charge ok in 0 ms {"booking_id": "GS11500", "amount": 200, ...}
+gostops.agent: req #1 finished: decision=act outcome=resolved in 2133 ms
+```
+
+| To find | Search for |
+|---|---|
+| Everything about one message | its `[u…]` number, then the `req #` on its "understood" line |
+| What was sent to a person | `card #` |
+| Who pressed which button, and the result | `gostops.buttons` |
+| Why a message got no reply | `ignored`, `not a request`, `already handled` |
+| Model trouble: rate limits, repairs, outages | `gostops.model` |
+| Anything wrong | `WARNING`, `ERROR` |
+
+- **Hidden:** the bot token and model key, on every line, tracebacks included. In message text and tool
+  details: email addresses, passport numbers, and numbers of nine digits or more (phones, ID numbers).
+- **Not hidden:** guest names and the rest of the message text, cut at 200 characters. The startup line shows
+  your group IDs. Treat the file as private; it is gitignored.
+- The file is replaced at about 1 MB and the last 5 old ones are kept.
+- The full record of each request, with tool results, is in the `requests` and `tool_calls` tables of
+  `gostops-live.db`, which is rebuilt each time the bot starts. The log file stays.
+
 ### "Another copy of this bot is already running"
 
 Telegram lets only one program at a time read a bot's messages, so run one copy.
