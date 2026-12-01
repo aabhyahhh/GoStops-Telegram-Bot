@@ -1,6 +1,7 @@
 """Lessons [design: feedback loop, part 3]: a person corrects a request, code drafts one fixed line, a person
 approves it, and it can be taken back. Nothing typed in a chat becomes part of the line."""
 
+import json
 import subprocess
 import sys
 
@@ -265,3 +266,27 @@ def test_a_command_with_no_log_says_so(tmp_path):
     assert code == 0 or "no " in said.lower()
     code, said = command(tmp_path, "label", "1", "--label", "U1", "--by", "a1")
     assert code == 1 and "no log" in said.lower() and not (tmp_path / "live.db").exists()
+
+
+# --- a case may name approved lessons (the format) -------------------------------------------------------
+
+
+def case_with(lesson_list, tmp_path):
+    base = next(c for c in run.load_cases(run.CASES_DIR / "regression.jsonl") if c["id"] == "D-R33")
+    path = tmp_path / "cases.jsonl"
+    path.write_text(json.dumps(base | {"lessons": lesson_list}, ensure_ascii=False) + "\n")
+    return run.load_cases(path)[0]
+
+
+def test_a_case_may_say_which_lessons_are_approved(tmp_path):
+    lesson = {"room_name": "library", "room": "204"}
+    assert case_with([lesson], tmp_path)["lessons"] == [lesson]
+
+
+@pytest.mark.parametrize("bad", [
+    {"room_name": "library"}, {"room_name": "library", "room": "999"}, {"room_name": "room", "room": "204"},
+    {"room_name": "library", "room": "204", "extra": 1}, {"room_name": "library", "room": 204},
+])  # fmt: skip
+def test_a_case_cannot_hold_a_lesson_that_could_never_be_made(bad, tmp_path):
+    with pytest.raises(run.CaseError, match="lesson"):
+        case_with([bad], tmp_path)

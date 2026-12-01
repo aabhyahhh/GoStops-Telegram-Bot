@@ -20,7 +20,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from agent import core, db, tools
+from agent import core, db, lessons, policy, tools
 from eval import score, simulate
 from mock import faults, seed
 
@@ -50,7 +50,7 @@ TURN_CHATS = {"group", "dm", "unlisted", *seed.HOSTELS}
 REPLY_KEYS = set(core.QUESTIONS) | {"fallback"}
 REPLY_DETAIL_KEYS = {"text", "after_minutes", "from"}
 REQUIRED = {"id", "category", "prio", "hostel", "actor", "turns", "sim_replies", "faults", "expect"}
-OPTIONAL = {"clock", "note", "lang", "hard"}
+OPTIONAL = {"clock", "note", "lang", "hard", "lessons"}
 LANGS = {"en", "hi-latn", "hi-deva"}
 EXPECT_REQUIRED = {"decision", "tier", "final_db", "must_not"}
 EXPECT_OPTIONAL = {"cause", "min_questions", "priority", "safety"}
@@ -78,6 +78,7 @@ def _world_ids():
     seed.build(conn, today=EVAL_TODAY)
     ids = {table: {r["id"] for r in conn.execute(f"SELECT id FROM {table}")}
            for table in ("bookings", "beds", "lockers")}  # fmt: skip
+    ids["rooms"] = {(r["hostel_id"], r["number"]) for r in conn.execute("SELECT * FROM rooms")}
     conn.close()
     return ids
 
@@ -180,6 +181,18 @@ def _validate_expect(expect, world):
            "expect.priority must be P0 on a safety case")  # fmt: skip
 
 
+def _validate_lessons(listed, hostel, world):
+    """Approved lessons of the case's hostel: only ones the correction command could have made."""
+    _check(isinstance(listed, list), "lessons must be a list")
+    for lesson in listed:
+        _check_keys(lesson, {"room_name", "room"}, set(), "lessons")
+        name, room = lesson["room_name"], lesson["room"]
+        _check(isinstance(name, str) and isinstance(room, str), "lessons: room_name and room must be text")
+        problem = policy.room_name_problem(name, lessons.RESERVED)
+        _check(problem is None, f"lessons: {problem}")
+        _check((hostel, room) in world["rooms"], f"lessons: {hostel} has no room {room}")
+
+
 def _validate(case, staff, world):
     _check_keys(case, REQUIRED, OPTIONAL, "")
     _check(isinstance(case["id"], str) and case["id"].strip() != "", "id must be non-empty text")
@@ -213,6 +226,7 @@ def _validate(case, staff, world):
         raise CaseError(f"bad fault: {error}") from None
 
     _validate_expect(case["expect"], world)
+    _validate_lessons(case.get("lessons", []), case["hostel"], world)
 
     if "clock" in case:
         try:
