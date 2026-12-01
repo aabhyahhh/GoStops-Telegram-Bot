@@ -126,9 +126,9 @@ def test_it_can_be_switched_off():
     assert built.say(dev_text("A4c")).asked == "booking"
 
 
-def test_v2_is_v1_plus_the_lookup_so_far():
+def test_v2_is_v1_plus_its_own_parts():
     older, newer = core.VERSIONS["v1"], core.VERSIONS["v2"]
-    assert newer - older == {"lookup"} and older < newer
+    assert newer - older == {"lookup", "memory"} and older < newer
 
 
 def written_in(case_id, word):

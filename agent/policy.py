@@ -17,6 +17,7 @@ MIN_CONFIDENCE = 0.6
 BOOKING_CHANGES_PER_HOUR = 5
 STAFF_CHANGES_PER_DAY = 30
 UNDO_MINUTES = 30
+QUESTION_MINUTES = 30  # how long a question waits for its answer (D36)
 IST = ZoneInfo("Asia/Kolkata")
 HOSTEL_DAY_STARTS = timedelta(hours=6)
 DEADLINE_MINUTES = {"P0": 5, "P1": 15, "P2": 120, "P3": 480}  # SPEC section 6
@@ -248,6 +249,20 @@ def hostel_day(moment: datetime) -> date:
 
 def deadline(priority: str, raised_at: datetime) -> datetime:
     return raised_at + timedelta(minutes=DEADLINE_MINUTES[priority])
+
+
+def belongs(actor: Actor, hostel: str) -> bool:
+    """Known staff of this hostel (or of every hostel)."""
+    return actor.role is not None and not actor.is_bot and actor.hostel_id in ("*", hostel)
+
+
+def may_answer(actor: Actor, hostel: str, *, asker: str | None, bare: bool, pointed: bool) -> bool:
+    """Whether this person's message may be taken as the answer to a question (SPEC section 8, D36). A bare
+    number counts only from whoever was asked, or when it points at the question (Telegram's Reply, a button).
+    Pointing never widens who may answer. What the answer then does is decided by the rules, for them."""
+    if not belongs(actor, hostel):
+        return False
+    return not bare or pointed or actor.staff_id == asker
 
 
 def may_decide_card(actor: Actor) -> bool:

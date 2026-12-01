@@ -6,10 +6,11 @@ booking, never from the model's tool list. Also here: what an Approve or Reject 
 
 import json
 import re
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 
-from agent import buttons, core, db, facts, policy, replies, tools
+from agent import buttons, core, db, facts, logs, memory, policy, replies, tools
 from agent.replies import say
 
 # Decided from who is asking and what is asked: no booking is read first. Safety events skip tools.
@@ -228,8 +229,15 @@ def _key(agent, event, request_id, position) -> str:
     return f"{agent.version}-{request_id}-{position}"
 
 
-def serve(agent, event, sender, row, language, wanted, started, position=0):
-    """One request under the gate: read what is needed, decide, and only then do."""
+REMEMBERED = policy.BOOKING_INTENTS | {"undo", "service_request"}  # requests an answer can complete
+
+
+def serve(agent, event, sender, row, language, wanted, started, position=0, earlier=None):
+    """One request under the gate: read what is needed, decide, and only then do. `earlier` is the question
+    this message answered, if it answered one."""
+    if "memory" in agent.on and earlier is None:
+        memory.supersede(agent.conn, event.group_hostel, event.chat_id, sender, wanted["intent"],
+                         event.received_at)  # fmt: skip
     request_id = agent._open(row, wanted)
     intent, hostel = wanted["intent"], event.group_hostel
     entities = wanted["entities"] | {"confidence": wanted["confidence"]}
@@ -282,6 +290,12 @@ def serve(agent, event, sender, row, language, wanted, started, position=0):
         return close(core.Reply("ignore"))
     if action == "ask":
         line = say(language, "ask.what_for", subject=subject) if subject else say(language, f"ask.{question}")
+        if "memory" in agent.on and intent in REMEMBERED:
+            memory.remember(agent.conn, request_id, {
+                "asked": question, "intent": intent, "entities": wanted["entities"], "wanted": wanted,
+                "by": sender, "language": language, "text": event.text,
+                "at": event.received_at.isoformat(), "ids": [event.message_id], "choices": [], "tries": 0,
+                "turns": row["turns"]})
         return close(core.Reply("ask", tier, line, asked=question))
 
     cause = None if decision.reason == "guest_hold" else cause_of(intent, entities, view)
@@ -332,6 +346,51 @@ def serve(agent, event, sender, row, language, wanted, started, position=0):
         return to_a_person([line], priority=policy.PRIORITY["id_foreign_rejected"], cause=found,
                            why="id_foreign_rejected")  # fmt: skip
     return close(core.Reply("act", tier, line, cause=found, claims_done=done))
+
+
+# --- an answer to a question (D36) -------------------------------------------------------------------------
+
+
+def take_answer(agent, event, sender, row, devanagari, started):
+    """The reply if this message answers an open question; None if it is to be read as a new message."""
+    hostel = event.group_hostel
+    opens = memory.open_questions(agent.conn, hostel, event.chat_id, event.received_at)
+    pointed = [q for q in opens if event.reply_to is not None and event.reply_to in q.data["ids"]]
+
+    def is_guest(name):
+        return bool(tools.find_booking(agent.conn, hostel, name=name))
+
+    found = [(q, reading) for q in pointed or opens
+             if (reading := memory.read(q.data, event.text, is_guest))]  # fmt: skip
+    if not found:
+        return None
+    actor = actor_for(agent.conn, sender)
+    theirs = [(q, reading) for q, reading in found
+              if policy.may_answer(actor, hostel, asker=q.data["by"], bare=reading.bare,
+                                   pointed=bool(pointed))]  # fmt: skip
+    if not theirs:
+        if policy.belongs(actor, hostel):
+            return None  # a colleague's bare number: read as a new message
+        core.log.info("[u%s] an answer from someone who may not answer: ignored", event.update_id)
+        return agent._close(db.log_request(agent.conn, **row), core.Reply("ignore"), started)
+    question, reading = theirs[-1]  # the latest asked
+    return _carry_on(agent, event, sender, row, devanagari, question, reading, started)
+
+
+def _carry_on(agent, event, sender, row, devanagari, question, reading, started):
+    """Add what the answer gives to the request and run it again, for whoever answered."""
+    asked, model = question.data, question.data["wanted"]
+    memory.close(agent.conn, question.request_id, "answered")
+    core.log.info("[u%s] answers req #%s: %s", event.update_id, question.request_id,
+                  logs.safe(reading.updates))  # fmt: skip
+    # The model's "ask" has now been answered; any other caution of its still stands.
+    wanted = model | {"entities": model["entities"] | reading.updates, "asked": None,
+                      "action": "act" if model["action"] == "ask" else model["action"]}  # fmt: skip
+    text = f"{asked['text']} / {event.text}"  # the checks on wording see the question and the answer
+    language = "deva" if devanagari else asked["language"]
+    row = row | {"raw_text": text, "language": language, "parent_id": question.request_id,
+                 "turns": asked["turns"] + 1}  # fmt: skip
+    return serve(agent, replace(event, text=text), sender, row, language, wanted, started, earlier=question)
 
 
 # --- when a button's change cannot be confirmed ----------------------------------------------------------

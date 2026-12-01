@@ -313,7 +313,7 @@ def today(now: datetime):
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
 V1 = frozenset({"verify", "gate", "once"})
-VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V1 | {"lookup"}}
+VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V1 | {"lookup", "memory"}}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 STRICTEST_FIRST = ("escalate", "confirm", "refuse", "ask", "act", "ignore")
@@ -371,7 +371,8 @@ class Agent:
     tests and cases depend on them.
 
     v2 adds, so far, "lookup": the message itself is read by code. A model's "which booking?" is set aside
-    when the message answers it, and a locker is not reset unless the message asks for it.
+    when the message answers it, and a locker is not reset unless the message asks for it. And "memory": an
+    answer to the agent's question is read by code (agent/memory.py) and the request runs again.
     """
 
     def __init__(self, conn, toolbox, llm, version: str = "v0", *, without=()):
@@ -417,6 +418,10 @@ class Agent:
             return self._close(db.log_request(self.conn, **row), Reply(ruled.action, text=text), started)
         # Safety words are raised whether or not the model can be read.
         alarm = gated and bool(policy.SAFETY_WORDS.search(event.text))
+        if "memory" in self.on and event.chat == "hostel" and event.kind == "text" and not alarm:
+            handled = gate.take_answer(self, event, sender, row, devanagari, started)
+            if handled is not None:
+                return handled
         user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
                            devanagari=devanagari, message=event.text)  # fmt: skip
         try:
@@ -472,8 +477,11 @@ class Agent:
         changed = ("EXISTS (SELECT 1 FROM tool_calls t WHERE t.request_id = r.id AND t.error IS NULL "
                    f"AND t.name IN ({marks}))")  # fmt: skip
         rows = self.conn.execute(
-            "SELECT r.reply FROM requests r WHERE r.message_id = ? AND r.hostel_id IS ? AND r.chat_id IS ? "
-            f"AND ({carded} OR {changed}) ORDER BY r.id",
+            # that message's requests, and whatever answered their questions, however many steps on
+            "WITH RECURSIVE mine(id) AS (SELECT id FROM requests WHERE message_id = ? AND hostel_id IS ? "
+            "AND chat_id IS ? UNION SELECT c.id FROM requests c JOIN mine ON c.parent_id = mine.id) "
+            f"SELECT r.reply FROM requests r JOIN mine ON mine.id = r.id WHERE {carded} OR {changed} "
+            "ORDER BY r.id",
             (event.message_id, event.group_hostel, event.chat_id, *tools.WRITES))  # fmt: skip
         return " ".join(row["reply"] for row in rows if row["reply"])
 

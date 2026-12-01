@@ -68,7 +68,8 @@ CREATE TABLE requests (
     decision TEXT CHECK (decision IN ('ignore', 'ask', 'act', 'confirm', 'escalate', 'refuse')),
     outcome TEXT CHECK (outcome IN ('resolved', 'asked', 'escalated', 'refused', 'ignored', 'failed')),
     reply TEXT, flags TEXT, turns INTEGER, latency_ms INTEGER, agent_version TEXT NOT NULL,
-    human_override TEXT, feedback TEXT, error_label TEXT, resolved_at TEXT
+    human_override TEXT, feedback TEXT, error_label TEXT, resolved_at TEXT,
+    pending TEXT  -- a question waiting for its answer (agent/memory.py)
 );
 CREATE TABLE tool_calls (
     id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id), name TEXT NOT NULL,
@@ -103,6 +104,7 @@ JSON_COLUMNS = {
     "undo",
     "snapshot",
     "source_case_ids",
+    "pending",
 }
 
 # Bookings in these states hold no bed and accept no change.
