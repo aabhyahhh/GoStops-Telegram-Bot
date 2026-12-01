@@ -4,18 +4,21 @@ A Telegram agent for hostel ground staff. It handles tech and operations request
 bookings database, sends to a human what it must not do alone, and logs every request.
 Behaviour is defined in [SPEC.md](SPEC.md).
 
-**Work in progress.** Two versions run from the same code. All data is invented.
+**Work in progress:** the feedback loop is not built yet. Three versions run from the same code. All data is
+invented.
 
 - `v0`, the baseline, has **no permission gate and no read-back check**: it makes changes that must be refused
   or sent to a person. It is kept to measure against.
 - `v1` applies the permission rules in code before anything runs, says "done" only after reading the change
   back, and lets an approver's **Approve** carry out what needs approval. It does not remember a conversation,
   so a reply to its question is read on its own.
-- `v2` is being built on `v1`. So far, when your message already says what to do and which room or booking, it
-  no longer asks which booking; it resets a locker only when the message asks for it; and it joins your answer to
-  its question (below).
+- `v2` adds to `v1`: help for the model in reading staff messages; code that reads the message too; memory of its
+  own questions and of follow-ups; no second change for the same request; a question where it cannot read
+  something; a **Yes** button before it acts on a forwarded message; and messages kept while the model is down.
   A change that fails is sent once more without risk of doing it twice. If it still fails, a person is told, and
-  "Not done" is said only when a read shows nothing changed.
+  "Not done" is said only when a read shows nothing changed. Details below. `v1` has two known faults that `v2`
+  fixes: it can add "-200" as a charge of +200, and it acts on a forwarded message that reads like an
+  instruction.
 
 Results: [runs/SUMMARY.md](runs/SUMMARY.md) and [CHANGELOG.md](CHANGELOG.md).
 
@@ -68,6 +71,9 @@ The mock data starts fresh on every run. With `v2` you can answer the agent's qu
 - `cancel that request` drops the question. `ek min` leaves it open.
 - A **Reply** to any other message is never taken as an answer. **Editing** your message closes the questions it
   had raised, and the new text is read afresh.
+- Two yeses are stricter: for a charge on a booking taken from an earlier message, a typed `haan` counts from
+  whoever was asked, or from other staff only with Reply; for the difference after an edit, only from the person
+  who edited.
 - The rules apply to whoever answers, so an answer can still need approval or be refused.
 
 **Asking for the same thing again** does not do it twice. While a card for it is open you are told it is already
@@ -89,6 +95,9 @@ forwarded message is never acted on by itself: the reply lists how it was read a
 /forward GS11500 pe 200 ka towel charge add karo
 /yes
 ```
+
+Where there is nothing to read the language from (a voice note, a bare photo, a message saved while the model is
+down), the reply is in the language you last wrote in that chat; before you have written anything, English.
 
 **When the model is down**, your message is saved and the agent says so. It is retried before anything newer and
 every 60 seconds, and runs under the same rules on the booking as it is then. After 30 minutes a person gets it and

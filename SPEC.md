@@ -247,6 +247,10 @@ Any Devanagari character (U+0900-U+097F) means reply in Devanagari, detected in 
 `english` or `hinglish`. Replies come from templates per language. Short sentences, one question at a time.
 PII is masked in everything that reaches a chat.
 
+Where the model has read nothing (a voice note, a bare photo, a message saved or edited while the model is down),
+v2 replies in the language this sender last wrote in that chat, or English if they have written nothing
+[filled, 1 Dec].
+
 ## 10. Specific diagnoses
 
 | Area | Cause codes -> handling |

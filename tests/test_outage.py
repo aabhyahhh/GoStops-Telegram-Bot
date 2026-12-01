@@ -13,7 +13,7 @@ from tests.chat import OPS_CHAT, clock, world
 from tests.test_bot import Telegram, update
 from tests.test_gate import cards, untouched
 from tests.test_memory import START, agent, charges, send
-from tests.test_pipeline import charge, understood
+from tests.test_pipeline import charge, request, understood
 
 DOWN = core.LLMUnavailable("down")
 TOWEL = understood(charge())
@@ -281,3 +281,52 @@ def test_the_running_bot_starts_the_retry_timer_and_stops_it(monkeypatch, tmp_pa
         return task
 
     assert asyncio.run(life()).cancelled() and started == [bot.RETRY_SECONDS] == [60]
+
+
+# --- found re-checking v2: after a replay, follow-ups were lost ---------------------------------------------
+
+
+def linked_ask(reply):
+    return (reply.decision, reply.asked) == ("ask", "confirm_linked") and "GS11500" in reply.text
+
+
+def follow_up():
+    return understood(request("add_charge", "ask", asked="booking", amount=100, reason="damage"))
+
+
+SOAP = understood(charge(amount=100, reason="soap"))
+
+
+def test_a_follow_up_to_a_message_that_was_replayed_is_linked():
+    """D-R30. The saved placeholder of the replayed message must not count as a second, unknown booking."""
+    built, _ = saved_while_down(SOAP, follow_up(), text="GS11500 pe 100 ka soap charge add karo")
+    retry(built)
+    assert linked_ask(send(built, "usi booking pe 100 ka damage charge bhi"))
+    assert send(built, "haan").claims_done and charges(built) == [300, 100, 100]
+
+
+def test_of_two_saved_messages_the_follow_up_is_linked_to_the_one_before_it():
+    """D-R31."""
+    built, _ = saved_while_down(SOAP, follow_up(), text="GS11500 pe 100 ka soap charge add karo")
+    send(built, "usi booking pe 100 ka damage charge bhi")  # saved behind the first, with no model call
+    assert len(built.asked) == 1
+    assert [linked_ask(reply) for _, reply in retry(built)] == [False, True]
+
+
+def test_a_message_saved_later_does_not_get_between_a_follow_up_and_what_it_follows():
+    built = agent(SOAP, DOWN, follow_up(), understood(is_request=False))
+    send(built, "GS11500 pe 100 ka soap charge add karo")
+    send(built, "usi booking pe 100 ka damage charge bhi")  # the model fails on this one: saved
+    send(built, "chai ready hai")  # saved behind it
+    done = retry(built)
+    assert linked_ask(done[0][1]) and len(done) == 2
+
+
+def test_a_message_a_person_has_still_blocks_the_link():
+    """What it was about is not known, so code looks no further back."""
+    built = agent(SOAP, DOWN, follow_up())
+    send(built, "GS11500 pe 100 ka soap charge add karo")
+    send(built, "room 204 pe kuch lagana hai")
+    retry(built, 31)  # given up: a person has it
+    reply = send(built, "usi booking pe 100 ka damage charge bhi")
+    assert (reply.asked, charges(built)) == ("booking", [300, 100])

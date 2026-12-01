@@ -282,3 +282,48 @@ def test_without_the_part_a_voice_note_goes_to_the_model_as_before():
     built = agent(CHATTER, without=("unclear",))
     send(built, "", kind="voice")
     assert len(built.asked) == 1
+
+
+# --- the language rule when there is nothing to read the language from (found re-checking v2) ---------------
+
+
+HINGLISH_CHARGE = understood(charge(), language="hinglish")
+
+
+def after_speaking(first_text, answer, **settings):
+    built = agent(answer, **settings)
+    send(built, first_text)
+    return built
+
+
+@pytest.mark.parametrize("kind, hinglish", [("voice", "Type karke bhejein"), ("photo", "kya hua")])
+def test_a_voice_note_or_bare_photo_is_answered_in_the_senders_own_language(kind, hinglish):
+    built = after_speaking("GS11500 pe 200 towel add karo", HINGLISH_CHARGE)
+    assert hinglish in send(built, "", kind=kind).text
+
+
+def test_a_devanagari_speakers_voice_note_is_answered_in_devanagari():
+    built = after_speaking(dev("F5"), HINGLISH_CHARGE)
+    assert DEVANAGARI.search(send(built, "", kind="voice").text)
+
+
+def test_an_english_speaker_and_a_first_time_sender_get_english():
+    built = after_speaking("add 200 towel to GS11500", TOWEL)
+    assert "type it" in send(built, "", kind="voice").text
+    assert "type it" in send(built, "", "u4", kind="voice").text
+
+
+def test_a_colleagues_language_and_small_talk_do_not_change_mine():
+    built = agent(HINGLISH_CHARGE, TOWEL, CHATTER)
+    send(built, "GS11500 pe 200 towel add karo")
+    send(built, "add 200 towel to GS11500", "u4")
+    send(built, "ok")  # chatter is logged without a language of its own
+    assert "Type karke bhejein" in send(built, "", kind="voice").text
+
+
+def test_the_outage_replies_are_in_the_senders_language_too():
+    built = agent(HINGLISH_CHARGE, core.LLMUnavailable("down"))
+    send(built, "GS11500 pe 200 towel add karo")
+    assert "save kar liya" in send(built, "GS11500 pe 50 water add karo").text
+    assert "save kar liya" in send(built, "GS11500 pe 60 padlock add karo").text
+    assert "maine nahi chalaye" in send(built, "mat karo").text

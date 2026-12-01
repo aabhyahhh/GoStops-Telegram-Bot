@@ -57,13 +57,12 @@ def clock_time(moment: datetime) -> str:
 # --- a new message while others wait -----------------------------------------------------------------------
 
 
-def before_reading(agent, event, sender, row, devanagari, started) -> "core.Reply | None":
+def before_reading(agent, event, sender, row, language, started) -> "core.Reply | None":
     """What a new message does to the ones waiting, before anything reads it: takes them back, or replaces the
     text of one that was edited. None when it does neither."""
     mine = [s for s in waiting_here(agent.conn, event) if s.event.sender == event.sender]
     if not mine or not policy.belongs(gate.actor_for(agent.conn, sender), event.group_hostel):
         return None
-    language = "deva" if devanagari else "english"
     edited = next((s for s in mine if event.kind == "edit" and s.event.message_id == event.message_id), None)
     if policy.takes_back(event.text):
         return _take_back(agent, event, row | {"language": language}, mine, language, started)

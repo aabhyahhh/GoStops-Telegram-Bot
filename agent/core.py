@@ -479,7 +479,8 @@ class Agent:
         alarm = gated and bool(policy.SAFETY_WORDS.search(event.text))
         if "unclear" in self.on and not alarm and (line := gate.cannot_read(self, event, sender)):
             flags = ["unsupported_modality"] if event.kind == "voice" else None
-            request_id = db.log_request(self.conn, **row, flags=flags)
+            language = self._spoken(event, sender, devanagari)
+            request_id = db.log_request(self.conn, **row | {"language": language}, flags=flags)
             log.info("[u%s] req #%s nothing here can be read: asking", tag, request_id)
             return self._close(request_id, Reply("ask", text=say(language, line), asked="unclear"), started)
         if "memory" in self.on and event.kind == "edit" and event.chat == "hostel":
@@ -489,7 +490,8 @@ class Agent:
             wanted = [gate._safety_request()]
             return self._serve_all(wanted, event, sender, row, language, started)
         queueing = "queue" in self.on and saved is None and event.chat == "hostel"
-        if queueing and (done := outage.before_reading(self, event, sender, row, devanagari, started)):
+        unread = self._spoken(event, sender, devanagari) if queueing else language  # for what is not yet read
+        if queueing and (done := outage.before_reading(self, event, sender, row, unread, started)):
             return done
         to_check = None
         if "memory" in self.on and event.chat == "hostel" and event.kind == "text" and not alarm:
@@ -499,7 +501,7 @@ class Agent:
             elif handled is not None:
                 return handled
         if queueing and outage.waiting_here(self.conn, event):  # it waits behind the ones already saved
-            return outage.hold(self, event, row, language, started)
+            return outage.hold(self, event, row, unread, started)
         user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
                            devanagari=devanagari, message=event.text)  # fmt: skip
         try:
@@ -521,7 +523,7 @@ class Agent:
             if saved is not None:  # still down: it stays saved
                 return None
             if "queue" in self.on and event.chat == "hostel":
-                return outage.hold(self, event, row, language, started)
+                return outage.hold(self, event, row, unread, started)
             request_id = db.log_request(self.conn, **row, flags=["model_unavailable"])
             log.error("[u%s] req #%s the model is unavailable: staff asked to send it again", tag, request_id)
             reply = Reply("ask", text=say(language, "unavailable"), asked="unclear")
@@ -563,6 +565,17 @@ class Agent:
                      for position, r in enumerate(wanted)]  # fmt: skip
             return combine(parts, once_each="memory" in self.on)
         return combine([self._serve(event, sender, row, language, r, started) for r in wanted])
+
+    def _spoken(self, event, sender, devanagari: bool) -> str:
+        """The language for a reply to something the model has not read: Devanagari if the message is in it,
+        otherwise what this sender last wrote in this chat, otherwise English."""
+        if devanagari:
+            return "deva"
+        row = self.conn.execute(
+            "SELECT language FROM requests WHERE hostel_id IS ? AND chat_id IS ? AND staff_id = ? "
+            "AND intent IS NOT NULL AND intent != 'not_a_request' ORDER BY id DESC LIMIT 1",
+            (event.group_hostel, event.chat_id, sender)).fetchone()  # fmt: skip
+        return row["language"] if row else "english"
 
     def _acted_on(self, event) -> str:
         """What was said when this message changed something or posted a card; empty if it did neither."""

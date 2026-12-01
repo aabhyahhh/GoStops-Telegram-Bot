@@ -105,16 +105,17 @@ def names_a_guest(conn, hostel: str, text: str) -> bool:
 
 def source(conn, hostel: str, chat_id, sender, update_id, message_id, now: datetime) -> Source | None:
     """The sender's latest earlier message in this chat, if it was recent and about exactly one booking. Code
-    never looks further back than that one message. An edit's own earlier version is not an earlier
-    message."""
+    never looks further back than that one message. "Earlier" means sent before this one: not this message's
+    own earlier version, and not one saved after it that is still waiting. Where a message saved in an outage
+    has been run, its saved row stands for nothing: the run's rows do."""
     if sender is None:
         return None
     mine = ("FROM requests WHERE hostel_id = ? AND chat_id IS ? AND staff_id = ? "
-            "AND decision IS NOT 'ignore' ")  # fmt: skip
-    here = (hostel, chat_id, sender)
-    latest = conn.execute(
-        f"SELECT update_id {mine} AND update_id IS NOT ? AND message_id IS NOT ? ORDER BY id DESC LIMIT 1",
-        (*here, update_id, message_id)).fetchone()  # fmt: skip
+            "AND decision IS NOT 'ignore' AND json_extract(pending, '$.state') IS NOT 'replayed' "
+            "AND message_id < ? ")  # fmt: skip
+    here = (hostel, chat_id, sender, message_id)
+    latest = conn.execute(f"SELECT update_id {mine} AND update_id IS NOT ? ORDER BY id DESC LIMIT 1",
+                          (*here, update_id)).fetchone()  # fmt: skip
     if latest is None:
         return None
     rows = conn.execute(f"SELECT id, ts, intent, entities, booking_id {mine} AND update_id IS ? ORDER BY id",

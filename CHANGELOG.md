@@ -47,6 +47,24 @@ before R3 and measured against R2's recorded answers.
 the same way; v2's retry during an outage adds such a wait each minute. Nothing waits in front of a safety message
 in the queue itself, but it can wait for a call already under way.
 
+### Found re-checking v2 before the feedback loop, 1 Dec, and fixed (D-R30 D-R31 E3 E4 K8)
+
+Checking every behaviour of the design through the Telegram adapter found two faults that the tests, the random
+checks and the review had all missed.
+
+| What happened | Now |
+|---|---|
+| **After any model outage, follow-ups stopped being linked:** "usi booking" and "abhi bhi" after a replayed message got "which booking?", and so did the second of two saved messages. Nothing wrong was changed; the feature just did not work | A replayed message's saved row no longer counts as a second, unknown booking, and only messages sent earlier count as "before" |
+| **The language rule was broken:** a Hinglish speaker's voice note or bare photo was answered in English, and so were the outage replies | The sender's last language in that chat is used; English only before they have written anything |
+
+**Why they were missed:** the random checks looked for things that must not happen, never for a feature failing to
+happen. A new comparison plays 4,000 random conversations twice, with and without short outages, and requires the
+same bookings, cards and replies: no differences, against 161 with the old lookup put back.
+
+**Regression cases:** 28 of 31 pass in every repeat on v2. The other three make no unwanted change: **D-R1** (asks
+which booking although the room is named, so an undo waits), **D-R4** ("do not add it" goes to a person in 1 of 3;
+it passed before v2 got its own prompt) and **D-R5** (the same message in English is sometimes asked about).
+
 ### Found by the independent review of v2, 1 Dec, and fixed (D-R27 D-R28 D-R29)
 
 All of v2 was reviewed by a second agent. **Neither the dev set (163 of 164, double-applied 0) nor my random tests
@@ -67,7 +85,6 @@ are unchanged by these fixes, byte for byte.
 
 **Found by the review and left as they are:**
 
-- Hinglish staff get the outage replies in English (the language is not known while the model is down; v1 too).
 - Someone not on the staff list is also told their message is saved; later messages in that chat wait behind it
   until the retry refuses it.
 - A new request of the same kind closes the same person's older open question about another booking, without
