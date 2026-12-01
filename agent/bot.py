@@ -352,6 +352,8 @@ def main() -> None:
         log.info("the last run's log is kept in %s", kept.name)
     conn = db.connect(LIVE_DB)
     seed.build(conn, today=core.today(datetime.now(core.IST)), local_staff=seed.LOCAL_STAFF_FILE)
+    db.mark_run(conn)  # the file is renamed at the next start: lessons and reports go by this mark
+    log.info("this run's log is %s", db.run_of(conn))
     report_setup(conn, seed.LOCAL_STAFF_FILE, ops_chat)
     toolbox = faults.Toolbox(conn)
     try:

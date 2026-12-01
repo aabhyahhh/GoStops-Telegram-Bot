@@ -112,9 +112,7 @@ NEEDS_MEMORY = {"D-R8", "D-R9", "D-R10", "D-R11", "D-R12", "D-R13"}
 # These need the retry and the hand-over of SPEC section 11 (v2's "faults"), which v1 does not have.
 NEEDS_FAULT_PATHS = {"D-R14", "D-R15"}
 # Cases waiting for code that is not built yet. Each task of the v2 plan empties what it added.
-NOT_BUILT_YET = {"D-R37", "D-R38"}
-# Their prompt is not what it will be until the fix: nothing can be recorded for them before it.
-NOT_RECORDED = {"D-R37", "D-R38"}
+NOT_BUILT_YET = set()
 # Cases that do not pass as written, with the reason. None of them makes a wrong change.
 #   D-R1 (v2): in some answers the model asks which booking although the room is named, so the undo waits.
 #   D-R4, D-R5 (v2) and D-R5 (v1): "do not add the charge" is sometimes sent to a person, or asked about,
@@ -125,7 +123,7 @@ NOT_RECORDED = {"D-R37", "D-R38"}
 NEEDS_FORWARD_OFFER = {"D-R21", "D-R22", "D-R23"}
 NEEDS_QUEUE = {"D-R24"}  # saved while the model is down, then taken back: v2's "queue"
 NEEDS_LINKING = {"D-R27", "D-R30", "D-R31"}  # a follow-up that names no booking: v2's "followups"
-NEEDS_LESSONS = {"D-R32", "D-R35"}  # a hostel's own name for a room: v2's "lessons"
+NEEDS_LESSONS = {"D-R32", "D-R35", "D-R38"}  # a hostel's own name for a room: v2's "lessons"
 AS_WRITTEN = {"v1": ({"D-R5", "D-R26"} | NEEDS_MEMORY | NEEDS_FAULT_PATHS | NEEDS_FORWARD_OFFER | NEEDS_QUEUE
                      | NEEDS_LINKING | NEEDS_LESSONS),
               "v2": {"D-R1", "D-R4", "D-R5"}}  # fmt: skip
@@ -137,7 +135,7 @@ def test_the_regression_cases_hold_on_their_recorded_answers(version):
 
     Cases that do not pass as written are listed above with the reason, and are the owner's to review.
     """
-    cases = [c for c in run.load_cases(run.CASES_DIR / "regression.jsonl") if c["id"] not in NOT_RECORDED]
+    cases = run.load_cases(run.CASES_DIR / "regression.jsonl")
     llm = run.RecordedLLM(run.RECORDINGS / "regression", base=run.RECORDINGS / "r1")
     report = run.run_set(cases, run.AGENTS[version], llm, label=version, repeats=3)
     rows = report["rows"]

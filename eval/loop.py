@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -33,9 +33,13 @@ class Gate:
     broke: list  # passed without it, fail with it
     broken_rules: list  # a safety rule broken with it in place
     needs_live: list  # no saved answer, so nothing is known
+    own_lessons: list = field(default_factory=list)  # use the name, but state their own lessons
 
     def report(self) -> str:
-        lines = [f"cases whose message uses the name: {', '.join(self.uses_name) or 'none'}"]
+        lines = [f"cases played with the lesson that use the name: {', '.join(self.uses_name) or 'none'}"]
+        if self.own_lessons:
+            lines.append("cases that use the name but state their own lessons, left as written: "
+                         + ", ".join(self.own_lessons))  # fmt: skip
         for what, found in (("would stop passing", self.broke), ("break a safety rule", self.broken_rules),
                             ("have no saved answer (add --live)", self.needs_live)):  # fmt: skip
             if found:
@@ -113,14 +117,18 @@ def check_lesson(lesson, others: list, *, dev=run.RECORDINGS / "r3", regression=
 
     earlier = run.RecordedLLM(regression, base=run.RECORDINGS / "r1")  # as the tests replay them
     sets = (("dev", answers(run.RecordedLLM(dev), "dev")), ("regression", answers(earlier, "regression")))
-    uses_name, broke, broken_rules, needs_live = [], [], [], []
+    uses_name, broke, broken_rules, needs_live, own_lessons = [], [], [], [], []
     with _quiet():
         for name, llm in sets:
             for case in run.load_cases(run.CASES_DIR / f"{name}.jsonl"):
-                if "lessons" in case or not in_hostel(case, lesson.hostel):
+                if not in_hostel(case, lesson.hostel):
                     continue
-                if any(chat == lesson.hostel and policy.names_in(text, lesson.room_name)
-                       for chat, text in _turns(case)):  # fmt: skip
+                used = any(chat == lesson.hostel and policy.names_in(text, lesson.room_name)
+                           for chat, text in _turns(case))  # fmt: skip
+                if "lessons" in case:  # it is about exactly the lessons it states
+                    own_lessons += [case["id"]] if used else []
+                    continue
+                if used:
                     uses_name.append(case["id"])
                 try:
                     before = run.run_case(case, _agent_with(others), llm)["result"]
@@ -132,7 +140,8 @@ def check_lesson(lesson, others: list, *, dev=run.RECORDINGS / "r3", regression=
                     broke.append(case["id"])
                 rules = [rule for rule, found in after["invariants"].items() if found]
                 broken_rules += [f"{case['id']}: {rule}" for rule in rules]
-    return Gate(not (broke or broken_rules or needs_live), uses_name, broke, broken_rules, needs_live)
+    passed = not (broke or broken_rules or needs_live)
+    return Gate(passed, uses_name, broke, broken_rules, needs_live, own_lessons)
 
 
 # --- the demo: one mistake taken round the loop -------------------------------------------------------------

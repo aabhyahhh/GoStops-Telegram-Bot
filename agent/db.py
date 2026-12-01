@@ -4,6 +4,7 @@ The connection is in autocommit mode; group writes with `transaction()`, which n
 """
 
 import json
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -139,6 +140,16 @@ def claim(path) -> sqlite3.Connection | None:
         lock.close()
         return None
     return lock
+
+
+def mark_run(conn: sqlite3.Connection) -> None:
+    """Give this log a mark of its own, kept inside the file, so that it is still known after a rename."""
+    conn.execute(f"PRAGMA user_version = {secrets.randbelow(2**31 - 1) + 1}")
+
+
+def run_of(conn: sqlite3.Connection) -> str | None:
+    mark = conn.execute("PRAGMA user_version").fetchone()[0]
+    return f"run-{mark:08x}" if mark else None
 
 
 def init_schema(conn: sqlite3.Connection) -> None:

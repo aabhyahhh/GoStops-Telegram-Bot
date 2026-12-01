@@ -7,6 +7,7 @@ booking, never from the model's tool list. Also here: what an Approve or Reject 
 import json
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -89,13 +90,16 @@ def check_lessons(wanted: dict, text: str, taught: list, rooms_here: set) -> dic
     lesson's room and passes over another room the message writes: `rooms_here` are the hostel's rooms."""
     entities = wanted["entities"]
     said = policy.said_plainly(text)
-    written = set(re.findall(r"\d+", said))
+    numbers = Counter(re.findall(r"\d+", said))
+    numbers[str(entities.get("amount"))] -= 1  # "Rs 105" does not write room 105
+    written = {number for number, times in numbers.items() if times > 0}
     taught_rooms = {lesson.room for lesson in taught}
     given = {key: str(entities[key]) for key in ("room", "to_room") if entities.get(key) is not None}
     made_up = [key for key, room in given.items() if room not in taught_rooms | written]
-    # "Opposite the library, 105" is room 105: a written room the model left out puts the lesson's in doubt.
-    passed_over = (written & rooms_here) - set(given.values()) - {str(entities.get("amount"))}
-    if passed_over:
+    # "Opposite the library, 105" is room 105, and "the library, by the garden" is one of two rooms: a room
+    # the message points at and the model left out puts the lesson's in doubt.
+    pointed_at = (written & rooms_here) | taught_rooms
+    if pointed_at - set(given.values()):
         made_up += [key for key, room in given.items() if room not in written]
     if entities.get("booking_id") and str(entities["booking_id"]).casefold() not in said:
         made_up.append("booking_id")
@@ -306,7 +310,7 @@ def pick(agent, request_id: int, number: int, staff_id: str, now: datetime):
     if row is None:
         return None
     hostel, chat_id = row["hostel_id"], row["chat_id"]
-    waiting = memory.open_questions(agent.conn, hostel, chat_id, now)
+    waiting = _in_force(agent, hostel, memory.open_questions(agent.conn, hostel, chat_id, now))
     asked = next((q for q in waiting if q.request_id == request_id), None)
     if asked is None or not 1 <= number <= len(asked.data["choices"]):
         return None
@@ -488,7 +492,7 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
                 "by": sender, "language": language, "text": event.text,
                 "at": event.received_at.isoformat(), "ids": [event.message_id], "choices": choices,
                 "tries": tries,
-                "turns": row["turns"]} | marked)
+                "turns": row["turns"]} | marked | _lessons_behind(row, earlier))
         return close(core.Reply("ask", tier, line, asked=question))
 
     cause = None if decision.reason == "guest_hold" else cause_of(intent, entities, view)
@@ -625,7 +629,8 @@ def offer_forward(agent, event, sender, row, language, wanted: list, started) ->
         "asked": "forward_yes", "intent": "forward", "entities": {}, "wanted": first, "all": wanted,
         "by": sender, "language": language, "text": event.text, "at": event.received_at.isoformat(),
         "ids": [event.message_id], "tries": 0, "turns": row["turns"],
-        "choices": [{"label": "Yes", "line": "Yes", "set": {}, "numbered": False}]})  # fmt: skip
+        "choices": [{"label": "Yes", "line": "Yes", "set": {}, "numbered": False}],
+    } | _lessons_behind(row))  # fmt: skip
     core.log.info("[u%s] req #%s forwarded: asking before anything is done", event.update_id, request_id)
     reply = core.Reply("ask", text="\n".join(lines), asked="unclear")
     return agent._close(request_id, reply, started)
@@ -676,7 +681,7 @@ def after_edit(agent, event, sender, request_id, wanted: list, row: dict, reply)
             "asked": "add_difference", "intent": "add_charge", "entities": again["entities"], "wanted": again,
             "by": sender, "language": language, "text": event.text, "at": event.received_at.isoformat(),
             "ids": [event.message_id], "choices": [], "tries": 0, "turns": row["turns"], "total": found.total,
-            "billed": followups.billed(booking.charges, found.reason)})  # fmt: skip
+            "billed": followups.billed(booking.charges, found.reason)} | _lessons_behind(row))  # fmt: skip
         return adding(say(language, "edit.more", total=found.total))
     age = (event.received_at - datetime.fromisoformat(found.made_at)).total_seconds() / 60
     if found.auto and age <= policy.UNDO_MINUTES:
@@ -691,10 +696,31 @@ def after_edit(agent, event, sender, request_id, wanted: list, row: dict, reply)
 # --- an answer to a question (D36) -------------------------------------------------------------------------
 
 
+def _lessons_behind(row, earlier=None) -> dict:
+    """What a saved question rests on: the lessons used for its own message, and for the question before."""
+    used = set(row.get("lessons") or ()) | set(earlier.data.get("lessons", ()) if earlier else ())
+    return {"lessons": sorted(used)} if used else {}
+
+
+def _in_force(agent, hostel, waiting) -> list:
+    """The questions that can still be answered. One that rests on a lesson goes when the lesson does:
+    "rolled back" holds from the next message."""
+    standing = {lesson.id for lesson in agent.lessons(hostel)} if "lessons" in agent.on else set()
+    kept = []
+    for question in waiting:
+        if set(question.data.get("lessons", ())) <= standing:
+            kept.append(question)
+            continue
+        memory.close(agent.conn, question.request_id, "lesson_withdrawn")
+        core.log.info("req #%s was asked with a lesson that has been taken back: closed", question.request_id)
+    return kept
+
+
 def take_answer(agent, event, sender, row, devanagari, started):
     """The reply if this message answers an open question; None if it is to be read as a new message."""
     hostel = event.group_hostel
-    waiting = memory.open_questions(agent.conn, hostel, event.chat_id, event.received_at)
+    waiting = _in_force(agent, hostel, memory.open_questions(agent.conn, hostel, event.chat_id,
+                                                             event.received_at))  # fmt: skip
     pointed = [q for q in waiting if event.reply_to is not None and event.reply_to in q.data["ids"]]
     if event.reply_to is not None and not pointed:
         return None  # said to some other message: never taken as the answer to a question

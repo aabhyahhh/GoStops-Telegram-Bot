@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -470,7 +471,7 @@ def calls(conn, ok, errors=0, unconfirmed=0, name="add_charge", when=None):
     number = row(conn, outcome="asked")
     for kind, times in (("ok", ok), ("error", errors), ("unconfirmed", unconfirmed)):
         for _ in range(times):
-            error, verified = "timeout" if kind == "error" else None, 0 if kind == "unconfirmed" else 1
+            error, verified = "ToolTimeout" if kind == "error" else None, 0 if kind == "unconfirmed" else 1
             db.log_tool_call(conn, number, name, {}, error=error, verified=verified,
                              ts=(when or at()).isoformat())  # fmt: skip
 
@@ -509,3 +510,74 @@ def test_the_alerts_command_prints_them_or_says_there_are_none(new_log):
     applied(conn, "one", 900)
     done = subprocess.run(command, capture_output=True, text=True, cwd=report.ROOT)
     assert done.returncode == 0 and "above Rs 500 without an approver" in done.stdout
+
+
+# --- found by the final review ------------------------------------------------------------------------------
+
+
+def test_a_request_a_person_decided_counts_in_the_time_to_resolution(new_log):
+    """It is the slow kind: leaving it out makes the agent look quicker than staff find it."""
+    path, conn = new_log()
+    row(conn, minutes=2)
+    card(conn, row(conn, outcome="escalated", minutes=40), at(), state="approved")
+    row(conn, outcome="escalated")  # still waiting: no time yet
+    row(conn, outcome="refused", minutes=500)  # declined, not resolved
+    assert counts(weekly(path), "Median minutes to resolution, day")[0] == "21"
+
+
+@pytest.mark.parametrize("answer", [
+    "payment_failed", "nothing_to_reconcile", "nothing_to_retry", "retry_limit", "bed_taken",
+    "booking_closed", "NotFound", "WrongHostel",
+])  # fmt: skip
+def test_a_tool_saying_no_is_not_a_tool_failing(new_log, answer):
+    path, conn = new_log()
+    number = row(conn, outcome="asked")
+    for _ in range(8):
+        db.log_tool_call(conn, number, "reconcile_payment", {}, error=answer, ts=at().isoformat())
+    assert keys(path) == []
+
+
+@pytest.mark.parametrize("fault", [
+    "ToolTimeout", "ToolServerError", "PartialFailure", "SchemaError", "UnknownTool", "BadArguments",
+])  # fmt: skip
+def test_a_tool_breaking_is_a_tool_failing(new_log, fault):
+    path, conn = new_log()
+    number = row(conn, outcome="asked")
+    for index in range(5):
+        db.log_tool_call(conn, number, "add_charge", {}, error=fault if index == 0 else None, verified=1,
+                         ts=at().isoformat())  # fmt: skip
+    assert [k for k in keys(path) if k.startswith("tool:add_charge:")]
+
+
+def test_the_fault_names_alerted_on_are_the_ones_the_agent_logs():
+    built = agent(understood(charge(amount=100, reason="soap")),
+                  fault_list=[{"tool": "add_charge", "kind": "error_500", "times": 5}])  # fmt: skip
+    send(built, "add 100 soap")
+    logged = {r[0] for r in built.conn.execute("SELECT error FROM tool_calls WHERE error IS NOT NULL")}
+    assert logged and logged <= report.TOOL_FAULTS_LOGGED
+
+
+def test_a_lesson_stays_with_its_own_run_after_a_restart_renames_the_log(new_log, tmp_path):
+    live, conn = new_log("gostops-live.db")
+    db.mark_run(conn)
+    row(conn, at(20), outcome="asked", raw_text="library room")
+    store = lessons.open_store(tmp_path / "lessons.db")
+    lessons.correct(store, conn, live.name, 1, "library", "204", "a1", at(20))
+    lessons.decide(store, conn, 1, "approve", "a1", at(19), check=lambda *a: SimpleNamespace(ok=True))
+    conn.close()
+    (tmp_path / "history").mkdir()
+    kept = live.rename(tmp_path / "history" / "live-20261104-100000.db")
+    _, fresh = new_log("gostops-live.db")
+    db.mark_run(fresh)
+    row(fresh, at(1), feedback="down", intent="other")  # an unrelated request 1 of the new run
+    table = failures(weekly(kept, live, store=tmp_path / "lessons.db"))
+    status = {cells[-2]: cells[-1] for cells in table}
+    assert status == {"live-20261104-100000.db#1": "lesson approved", "gostops-live.db#1": "none"}
+
+
+def test_two_runs_are_told_apart_and_a_log_without_a_mark_goes_by_its_name():
+    one, two = db.connect(), db.connect()
+    assert db.run_of(one) is None
+    db.mark_run(one)
+    db.mark_run(two)
+    assert db.run_of(one) and db.run_of(one) != db.run_of(two)

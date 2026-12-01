@@ -283,5 +283,6 @@ def test_starting_the_bot_keeps_the_old_log(monkeypatch, tmp_path):
         monkeypatch.setenv(name, value)
     bot.main()
     [kept] = history.iterdir()
+    assert db.run_of(db.connect(live))  # each run's log is marked, so a lesson can say which it came from
     assert db.connect(kept).execute("SELECT raw_text FROM requests").fetchone()[0] == "yesterday"
     assert db.connect(live).execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 0

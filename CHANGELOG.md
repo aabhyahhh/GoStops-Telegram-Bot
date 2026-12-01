@@ -76,13 +76,41 @@ the question, the 👎, the report, the correction, an approval that waits for a
 the rollback. The model's two answers were recorded live once: it asked which booking without the lesson and gave
 room 204 with it. The demo checks each step and stops with an error if one does not go that way.
 
+### The independent review, and what it changed
+
+One reviewer, in a clean copy, tried to break this phase. It found nothing critical, four important faults and ten
+smaller ones; three of the smaller ones were judged important by what a person would meet. All seven are fixed, each
+after a test that showed it:
+
+- **Two taught names in one message could change the wrong guest** (D-R37, D-R38). Code accepted either lesson's
+  room. On the live model's own saved answers to D-R37, the code before the fix added Rs 200 to one of the two
+  guests in 3 runs of 3. Now it asks, and a name inside a longer taught name is no longer used with it.
+- **A restart tied lessons to the wrong request.** A lesson named its source by file name, and the live log is
+  renamed at each start: a new, unrelated request could show "fix did not work". Each log now carries its own mark.
+- **A rejection made while an approval was being checked was overwritten** by the approval. Both that and a lesson
+  list that changed during the check are now refused.
+- **The tool alert counted normal answers** ("payment failed", "bed taken") as the tool failing.
+- **The check before approval said "none"** of the cases used a name when it had left cases that use it as written.
+- **The median time to resolution left out every case a person decided**, which are the slow ones.
+- **After a rollback, a short reply could still finish a request** the lesson had started: a typed answer, a choice
+  button, a forwarded message's Yes, or the next question.
+
+Extending the random check to two and nested names then found one more path: the digits of an amount ("Rs 105")
+counted as room 105 being written. Fixed the same way.
+
+Left as they are for now: `--now` without a time zone crashes the report; words such as "kamra" or "yes" would be
+accepted as room names if an approver taught them; full-width or Bengali digits are not seen by the "room left out"
+check; cards in an earlier run's log show as waiting for ever; a rollback overwrites who approved; the approver list
+is read from the log being corrected; and the policy alert check slows as a log grows.
+
 ### What was run to check it
 
-- 134 faults planted in the new safeguards, one at a time, on the final code: a test failed for each. Where one
-  did not at first, a test was added.
-- Random conversations with random lessons and a model that answers anything, judged from outside the code: every
-  prompt held exactly the approved lessons whose name the message used, and no change landed on a room that neither
-  a lesson nor the sender had named. With either safeguard switched off the same check fails.
+- 134 faults planted in the new safeguards, one at a time, before the review: a test failed for each; and 25 more in
+  the review's fixes. Where one did not at first, a test was added.
+- 5,000 random conversations with overlapping lessons and a model that answers anything, judged from outside the
+  code: every prompt held exactly the approved lessons the message said; no change landed on a room that neither a
+  lesson nor the sender had named; two taught rooms were never chosen between; nothing finished on a lesson that had
+  been taken back. With each safeguard switched off in turn, the same check fails.
 - The loop through the Telegram adapter with the real `agent.lessons` commands (scripted model), and on the live
   model in the console in roman Hinglish and in Devanagari.
 - **Not checked:** the loop in a real Telegram group (steps in the README).

@@ -62,7 +62,7 @@ def test_the_whole_loop_is_shown_in_order(tmp_path):
     assert report_page.index("EXAMPLE DATA") < report_page.index("# Weekly report")
     assert "| id_upload_issue | unlabelled | no tool | 1 | 1 | live.db#1 | none |" in report_page
     assert LINE in step(text, 4) and "[proposed]" in step(text, 4) and "[approved]" in step(text, 4)
-    assert "cases whose message uses the name: none" in step(text, 4)
+    assert "cases played with the lesson that use the name: none" in step(text, 4)
     assert "agent [act]" in step(text, 5) and "GS11204" in step(text, 5)
     assert "retry_id_upload: read back and confirmed" in step(text, 5)
     assert "| id_upload_issue | U3 | no tool | 1 | 1 | live.db#1 | lesson approved |" in step(text, 5)

@@ -31,6 +31,7 @@ class Request:
     resolved_at: datetime | None
     lesson_ids: list
     rows: tuple  # the IDs of its rows in the log
+    source: str  # the log's own mark, which a rename does not change; its file name if it has none
 
 
 # --- reconciliation ----------------------------------------------------------------------------------------
@@ -129,7 +130,7 @@ def requests(conn, log: str) -> list[Request]:
         # An Undo button is logged under the request it takes back: that request still did what it did.
         if call["name"] != "undo_last_action" or call["request_id"] not in writes:
             writes[call["request_id"]] = call["name"]
-    found = []
+    found, source = [], db.run_of(conn) or log
     for began, chain in _chains(rows):
         said = {row["feedback"] for row in chain}
         finished = chain[-1]["resolved_at"]
@@ -144,5 +145,5 @@ def requests(conn, log: str) -> list[Request]:
             override=_last(chain, "human_override"), label=_last(chain, "error_label"),
             resolved_at=datetime.fromisoformat(finished) if finished else None,
             lesson_ids=sorted({i for row in chain for i in row["lessons"] or []}),
-            rows=tuple(row["id"] for row in chain)))  # fmt: skip
+            rows=tuple(row["id"] for row in chain), source=source))  # fmt: skip
     return found

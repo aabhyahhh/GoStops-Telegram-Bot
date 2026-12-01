@@ -333,37 +333,44 @@ A lesson is one fact: **a name this hostel's staff use for a room**. It is the o
 | Step | Who | What code enforces |
 |---|---|---|
 | Correct | an approver, `python -m agent.lessons correct` | the request is from their hostel and was not simply counted right: a 👎, an undo, a reversal, a question or a person; the room exists; the name is 1 to 3 words of letters, 3 to 30 characters, in that message, not a guest's name and not a word the agent already reads; no other open lesson for the name |
-| Approve, reject, roll back | an approver | only approved lessons are ever read, again at each message |
+| Approve, reject, roll back | an approver | only approved lessons are ever read, again at each message. An approval is refused if the lesson was decided, or the approved lessons changed, while its check ran |
 | Before an approval counts | code | the dev and regression cases of the hostel, played with and without the lesson: none stops passing, no safety rule breaks, none lacks an answer |
-| Use | v2 only, switch `lessons` | only on a message in that hostel's group that uses the name, as whole words |
+| Use | v2 only, switch `lessons` | only on a message in that hostel's group that uses the name, as whole words. A name inside a longer taught name that the message also says ("library" in "old library") is not itself said there |
 
 - Corrections and approvals are typed commands. Nothing said in a chat creates or approves a lesson, and the line
   the model is given is built from the checked name and room number alone.
 - With no approved lesson for a message, the prompt is exactly the one without this feature.
-- **The check on the answer.** A room must be the lesson's or a number written in the message; a booking ID must be
-  written. The agent asks instead when either is not so, when a bed move comes back with no room, or when the
-  answer takes the lesson's room and leaves out another of the hostel's rooms that the message writes (its amount
-  aside). It then asks for the whole message again and keeps no open question. A more careful answer of the model's
-  (a person, a refusal, ignore) stands.
+- **The check on the answer.** A room must be a lesson's or a number written in the message; a booking ID must be
+  written. The digits of the amount do not write a room: "Rs 105" is not room 105. The agent asks instead when
+  either is not so, when a bed move comes back with no room, or when the answer takes a lesson's room and leaves out
+  another room the message points at: a hostel room it writes, or the room of another taught name in it. So with two
+  names for two rooms, the agent does not choose one. It then asks for the whole message again and keeps no open
+  question. A more careful answer of the model's (a person, a refusal, ignore) stands.
+- **Taken back means from the next message.** A question asked while a lesson was in play, a forwarded message's
+  Yes, and any question that followed from them, are closed once that lesson is no longer approved.
 - **After the check**, the lesson's room counts as written for the rule of section 5 that sets aside "which
   booking?": an approver has confirmed the name. The same rules, limits and read-back apply as for any room number.
   The reply names the booking.
 
 **The weekly report** (`python -m eval.report weekly --log FILE...`, one or more logs, each reconciled first) counts
 the requests of the 7 days up to now and of the 7 before: outcomes, 👎, undos, overrides, reopened, cards past their
-deadline and still waiting, and the median time to resolution by day (07:00 to 23:00 IST) and night. "Resolved
-without a person" leaves out any request that had a card. With nothing to count it says `n/a`. A request is a
+deadline and still waiting, and the median time to resolution by day (07:00 to 23:00 IST) and night, over what the
+agent resolved and what a person decided on a card. "Resolved without a person" leaves out any request that had a
+card. With nothing to count it says `n/a`. A request is a
 failure if it has a 👎, an undo, an override, a person's label, failed, or was reopened (the same booking and kind
 again within 24 h of a resolved one; two separate charges in a day count too). Failures are grouped by request type,
 error label (only a person's; otherwise `unlabelled`) and tool, with the fix status: none, lesson proposed, lesson
 approved, or **fix did not work** when one of the group came 14 days or more after the approval. A recurrence joins
-its group only once a person has labelled it. It reports no wrong-action rate: the live log has no answer key.
+its group only once a person has labelled it. Each run of the bot marks its log, so a lesson stays with the request
+it came from after the file is renamed at the next start; a log with no mark goes by its file name. It reports no
+wrong-action rate: the live log has no answer key.
 
 **Alerts** (`python -m eval.report alerts`; the bot posts each new one to the optional `DEV_CHAT_ID`, checked every
 minute): each policy violation, found by the scorer's own check on the log's bookings and staff; more than 1 in 10 of
 the last 7 days' changes with a 👎, an undo or an override (a change with two counts once; a 👎 on something that
-changed nothing does not count); each card past its deadline and still waiting; a tool that failed, or whose change
-could not be read back, in more than 1 of 10 calls, once it has 5 calls. The two rates are sent at most once a
+changed nothing does not count); each card past its deadline and still waiting; a tool that broke (a timeout, a
+server error, part done, an unreadable answer, a call that cannot be made), or whose change could not be read back,
+in more than 1 of 10 calls, once it has 5 calls. A tool saying no, such as "that bed is taken", is a normal answer. The two rates are sent at most once a
 calendar week for each bot run.
 
 ## 13. Error taxonomy

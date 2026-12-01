@@ -2,6 +2,7 @@
 approves it, and it can be taken back. Nothing typed in a chat becomes part of the line."""
 
 import json
+import sqlite3
 import subprocess
 import sys
 from datetime import timedelta
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import bot, buttons, cli, core, db, lessons, logs, policy, replies, signals
+from agent import bot, buttons, cli, core, db, gate, lessons, logs, policy, replies, signals
 from eval import loop, report, run, score
 from tests.chat import OPS_CHAT
 from tests.test_gate import cards, untouched
@@ -573,6 +574,28 @@ def test_an_amount_that_looks_like_a_room_is_not_a_room_passed_over():
     assert send(built, "library room pe 105 ka soap add karo").claims_done
 
 
+@pytest.mark.parametrize("text, taught_names", [
+    ("library wale guest pe 105 ka towel charge add karo", ["library"]),
+    ("garden ke saamne library wale guest pe 105 ka towel charge add karo", ["library", "garden"]),
+])  # fmt: skip
+def test_the_amounts_digits_do_not_make_a_room_written(text, taught_names):
+    """Found by the random checker: "Rs 105" is not room 105."""
+    answer = request("add_charge", "act", amount=105, reason="towel", room="105")
+    built = taught(understood(answer))
+    for name, room in zip(taught_names, ["204", "105"], strict=False):
+        propose(built, name=name, room=room)
+    reply = send(built, text)
+    assert reply.decision == "ask" and untouched(built)
+
+
+def test_a_room_written_besides_the_same_amount_is_still_written():
+    answer = request("add_charge", "act", amount=105, reason="towel", room="105")
+    built = taught(understood(answer))
+    propose(built)
+    reply = send(built, "library ke saamne 105 wale guest pe 105 ka towel charge add karo")
+    assert reply.claims_done and "GS11500" in reply.text
+
+
 def test_a_move_from_a_written_room_to_the_lessons_room_uses_both():
     move = request("bed_move", "act", room="105", to_room="102", to_bed=3)
     built = taught(understood(move))
@@ -679,9 +702,10 @@ def gate_folder(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("name", ["pantry", "library"])
 def test_a_name_no_open_case_uses_passes_with_no_key(name, gate_folder):
-    """"library" is used by D-R32 to D-R36, which state their own lessons and are left as written."""
+    """"library" is used by D-R32 to D-R38, which state their own lessons and are left as written."""
     before = recorded()
-    assert loop.check_lesson(lesson_for(name), []) == loop.Gate(True, [], [], [], [])
+    found = loop.check_lesson(lesson_for(name), [])
+    assert found.ok and found.uses_name == found.broke == found.broken_rules == found.needs_live == []
     assert recorded() == before and not gate_folder.exists()
 
 
@@ -809,7 +833,7 @@ def test_the_approve_command_says_what_it_checked(tmp_path, capsys, gate_folder)
     command, store = on_disk(tmp_path)
     lessons.main(command)
     said = capsys.readouterr().out
-    assert "cases whose message uses the name: none" in said and "[approved]" in said
+    assert "cases played with the lesson that use the name: none" in said and "[approved]" in said
     assert listed(store) == [("library", "204", "approved")]
 
 
@@ -841,3 +865,236 @@ def test_a_live_check_that_loses_the_model_approves_nothing(tmp_path, monkeypatc
     with pytest.raises(SystemExit) as stopped:
         lessons.main([*command, "--live"])
     assert "nothing was approved" in str(stopped.value) and listed(store) == [("soap", "204", "proposed")]
+
+
+# --- two taught names in one message (final review: a change could land on either room's guest) -------------
+
+TWO_NAMES = "library ke saamne garden wale guest pe 200 ka towel charge add karo"
+
+
+def both_rooms(answer):
+    """'library' is room 105 and 'garden' room 204: one guest each."""
+    built = taught(answer, SOAP, SOAP)
+    propose(built, name="library", room="105")
+    propose(built, name="garden", room="204")
+    return built
+
+
+@pytest.mark.parametrize("picked", ["105", "204"])
+@pytest.mark.parametrize("model_action", ["act", "ask"])
+def test_with_two_taught_rooms_named_the_agent_does_not_choose_one(picked, model_action):
+    answer = request("add_charge", model_action, asked="booking", amount=200, reason="towel", room=picked)
+    built = both_rooms(understood(answer))
+    reply = send(built, TWO_NAMES)
+    assert reply.decision == "ask" and "room number" in reply.text
+    assert untouched(built) and open_now(built) == []
+
+
+def test_an_answer_that_accounts_for_both_taught_rooms_goes_on_to_the_rules():
+    move = request("bed_move", "act", room="105", to_room="204", to_bed=2)
+    built = both_rooms(understood(move))
+    assert "room number" not in send(built, "library wale ko garden ke bed 2 pe shift karo").text
+
+
+def test_two_names_for_one_room_are_not_a_choice():
+    built = taught(UPLOAD)
+    propose(built, name="library", room="204")
+    propose(built, name="garden", room="204")
+    assert send(built, "library garden wale guest ka ID upload nahi ho raha").claims_done
+
+
+def test_a_name_inside_a_longer_taught_name_is_not_also_said():
+    built = taught(UPLOAD)
+    propose(built, name="library", room="105")
+    longer = propose(built, name="old library", room="204")
+    reply = send(built, "old library wale guest ka ID upload nahi ho raha")
+    assert '"old library"' in system(built) and '"library" is' not in system(built)
+    assert built.rows()[0]["lessons"] == [longer] and reply.claims_done and "GS11204" in reply.text
+
+
+def test_a_shorter_name_also_said_on_its_own_is_used_as_well():
+    built = taught(UPLOAD)
+    shorter = propose(built, name="library", room="105")
+    longer = propose(built, name="old library", room="204")
+    send(built, "old library ke saamne library wale guest ka ID upload nahi ho raha")
+    assert built.rows()[0]["lessons"] == [shorter, longer]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("old library wale", {"old library"}),
+    ("library wale", {"library"}),
+    ("old library, library", {"old library", "library"}),
+    ("library old library hall", {"library", "old library"}),
+    ("pantry", set()),
+])  # fmt: skip
+def test_which_names_a_message_says(text, expected):
+    assert policy.names_used(text, ["library", "old library", "garden"]) == expected
+
+
+# --- a question asked with a lesson's room dies with the lesson (final review) ------------------------------
+
+
+def asking_amount():
+    answer = request("add_charge", "ask", asked="amount", reason="towel", room="204")
+    return understood(answer)
+
+
+def test_a_short_answer_after_the_rollback_does_not_finish_the_request():
+    built = taught(asking_amount(), understood(is_request=False))
+    number = propose(built)
+    assert send(built, "library room pe towel charge add karo").decision == "ask"
+    decide(built, built.store, number, "rollback")
+    send(built, "200")
+    assert untouched(built)
+
+
+def test_the_same_short_answer_finishes_it_while_the_lesson_stands():
+    built = taught(asking_amount(), understood(is_request=False))
+    propose(built)
+    send(built, "library room pe towel charge add karo")
+    assert send(built, "200").claims_done and billed_to(built) == [("GS11204", 200)]
+
+
+def two_questions_in():
+    """It asks how much, then what for: the second question was never asked of a message using the name."""
+    neither = understood(request("add_charge", "ask", asked="amount", room="204"))
+    reason = understood(request("add_charge", "act", reason="towel ka"))  # not chat, in the model's eyes
+    built = taught(neither, reason)
+    number = propose(built)
+    send(built, "library room pe charge add karo")
+    assert send(built, "200").asked == "reason"
+    return built, number
+
+
+def test_the_question_that_follows_the_answer_finishes_while_the_lesson_stands():
+    built, _ = two_questions_in()
+    send(built, "towel ka")
+    assert billed_to(built) == [("GS11204", 200)]
+
+
+def test_the_question_that_follows_the_answer_dies_with_the_lesson_too():
+    built, number = two_questions_in()
+    decide(built, built.store, number, "rollback")
+    send(built, "towel ka")
+    assert untouched(built)
+
+
+def two_to_choose_from():
+    """Room 203 has two guests, so "which booking?" comes with a list to pick from."""
+    answer = request("add_charge", "ask", asked="booking", amount=200, reason="towel", room="203")
+    built = taught(understood(answer))
+    number = propose(built, room="203")
+    send(built, "library room pe 200 ka towel charge add karo")
+    [asked_row] = [r for r in built.rows() if r["pending"]]
+    assert len(asked_row["pending"]["choices"]) == 2
+    return built, number, asked_row["id"]
+
+
+def test_a_choice_pressed_while_the_lesson_stands_is_carried_out():
+    built, _, question = two_to_choose_from()
+    assert gate.pick(built.agent, question, 1, "u1", START + timedelta(minutes=2)) and not untouched(built)
+
+
+def test_a_choice_pressed_after_the_rollback_is_no_longer_open():
+    built, number, question = two_to_choose_from()
+    decide(built, built.store, number, "rollback")
+    assert gate.pick(built.agent, question, 1, "u1", START + timedelta(minutes=2)) is None
+    assert untouched(built)
+
+
+def forwarded():
+    built = taught(UPLOAD)
+    number = propose(built)
+    assert "tap Yes" in send(built, TEXT, kind="forward").text
+    return built, number
+
+
+def tap_yes(built):
+    return gate.pick(built.agent, 1, 1, "u1", START + timedelta(minutes=2))
+
+
+def test_a_forwarded_messages_yes_works_while_the_lesson_stands():
+    built, _ = forwarded()
+    assert tap_yes(built) and uploads(built) == "ready_for_upload"
+
+
+def test_a_forwarded_messages_yes_after_the_rollback_does_nothing():
+    built, number = forwarded()
+    decide(built, built.store, number, "rollback")
+    assert tap_yes(built) is None and uploads(built) == "failed"
+
+
+# --- approving while someone else decides (final review) ----------------------------------------------------
+
+
+def on_a_file(tmp_path):
+    """A proposed lesson in a store on disk, so that a second person can open it too."""
+    built, _ = asked()
+    path = tmp_path / "lessons.db"
+    store = lessons.open_store(path)
+    number = correct(built, store).id
+    return built, store, number, path
+
+
+def test_a_rejection_made_while_the_cases_are_replayed_is_not_overwritten(tmp_path):
+    built, store, number, path = on_a_file(tmp_path)
+
+    def check(lesson, others):
+        lessons.decide(lessons.open_store(path), built.conn, number, "reject", "a1", START)
+        return passes(lesson, others)
+
+    with pytest.raises(lessons.Refused, match="rejected"):
+        decide(built, store, number, "approve", check=check)
+    assert listed(store) == [("library", "204", "rejected")] and lessons.approved(store, "H1") == []
+
+
+def test_an_approval_checked_against_lessons_that_have_since_changed_is_refused(tmp_path):
+    built, store, number, path = on_a_file(tmp_path)
+
+    def check(lesson, others):
+        other = lessons.open_store(path)
+        db.insert(other, "lessons", hostel="H1", room_name="garden", room="105", status="approved",
+                  source_log="live.db", source_request=9, proposed_by="a1",
+                  created_at=START.isoformat())  # fmt: skip
+        return passes(lesson, others)
+
+    with pytest.raises(lessons.Refused, match="changed"):
+        decide(built, store, number, "approve", check=check)
+    assert ("library", "204", "proposed") in listed(store)
+
+
+def test_no_second_correction_slips_in_between_the_check_and_the_save(tmp_path, monkeypatch):
+    built, _ = asked()
+    path = tmp_path / "lessons.db"
+    store, other = lessons.open_store(path), lessons.open_store(path)
+    other.execute("PRAGMA busy_timeout = 0")
+    real, tried = db.insert, []
+
+    def while_saving(conn, table, **values):
+        if table == "lessons" and not tried:
+            with pytest.raises(sqlite3.OperationalError, match="locked") as held:
+                other.execute("BEGIN IMMEDIATE")
+            tried.append(held)
+        return real(conn, table, **values)
+
+    monkeypatch.setattr(db, "insert", while_saving)
+    correct(built, store)
+    assert tried and listed(store) == [("library", "204", "proposed")]
+    other.execute("BEGIN IMMEDIATE")  # and the store is free again afterwards
+    other.execute("ROLLBACK")
+
+
+# --- what the gate says it did not check (final review) -----------------------------------------------------
+
+
+def test_the_check_names_the_cases_it_leaves_as_written(gate_folder):
+    found = loop.check_lesson(lesson_for("library"), [])
+    assert {"D-R32", "D-R33", "D-R34", "D-R35", "D-R36"} <= set(found.own_lessons)
+    said = found.report()
+    assert "left as written" in said and "D-R32" in said
+    assert "played with the lesson that use the name: none" in said
+
+
+def test_a_name_nothing_uses_has_nothing_left_as_written(gate_folder):
+    found = loop.check_lesson(lesson_for("pantry"), [])
+    assert found.own_lessons == [] and "left as written" not in found.report()

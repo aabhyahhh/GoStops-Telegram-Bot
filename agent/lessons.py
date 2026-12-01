@@ -12,6 +12,7 @@ python -m agent.lessons approve N --by STAFF [--live] | reject N --by STAFF | ro
 import argparse
 import os
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -115,6 +116,18 @@ def label(log, log_name: str, request_id: int, label: str, by: str) -> None:
     db.update(log, "requests", found.id, error_label=label)
 
 
+@contextmanager
+def _writing(store):
+    """Nobody else can write to the store between what is read here and what is saved."""
+    store.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        store.execute("ROLLBACK")
+        raise
+    store.execute("COMMIT")
+
+
 def correct(store, log, log_name: str, request_id: int, room_name: str, room: str, by: str, now: datetime,
             label: str = "U3") -> Lesson:  # fmt: skip
     """Draft a lesson from what a person says was meant. Nothing is used until it is approved."""
@@ -136,13 +149,15 @@ def correct(store, log, log_name: str, request_id: int, room_name: str, room: st
         raise Refused(f'"{name}" is not in that message')
     if followups.names_a_guest(log, found.hostel, name):
         raise Refused(f'"{name}" has a guest\'s name in it')
-    if store.execute("SELECT 1 FROM lessons WHERE hostel = ? AND room_name = ? "
-                     "AND status IN ('proposed', 'approved')", (found.hostel, name)).fetchone():  # fmt: skip
-        raise Refused(f'{found.hostel} already has a lesson for "{name}": roll it back or reject it first')
-    db.update(log, "requests", found.id, error_label=label)
-    number = db.insert(store, "lessons", hostel=found.hostel, room_name=name, room=str(room),
-                       status="proposed", source_log=log_name, source_request=found.id, proposed_by=by,
-                       created_at=now.isoformat())  # fmt: skip
+    with _writing(store):
+        open_one = ("SELECT 1 FROM lessons WHERE hostel = ? AND room_name = ? "
+                    "AND status IN ('proposed', 'approved')")  # fmt: skip
+        if store.execute(open_one, (found.hostel, name)).fetchone():
+            raise Refused(f'{found.hostel} already has a lesson for "{name}": roll back or reject it first')
+        db.update(log, "requests", found.id, error_label=label)
+        number = db.insert(store, "lessons", hostel=found.hostel, room_name=name, room=str(room),
+                           status="proposed", source_log=db.run_of(log) or log_name, source_request=found.id,
+                           proposed_by=by, created_at=now.isoformat())  # fmt: skip
     return next(lesson for lesson in listed(store) if lesson.id == number)
 
 
@@ -156,15 +171,23 @@ def decide(store, log, lesson_id: int, verb: str, by: str, now: datetime, check=
     wanted, becomes = MOVES[verb]
     if lesson.status != wanted:
         raise Refused(f"lesson {lesson_id} is {lesson.status}: only a {wanted} one can be {becomes}")
+    others = approved(store, lesson.hostel)
     if verb == "approve":
         if check is None:
             from eval import loop  # only here: the running agent never needs the eval harness
 
             check = loop.check_lesson
-        found = check(lesson, approved(store, lesson.hostel))
+        found = check(lesson, others)
         if not found.ok:
             raise Refused(f"lesson {lesson_id} is not approved.\n{found.report()}")
-    db.update(store, "lessons", lesson_id, status=becomes, decided_by=by, decided_at=now.isoformat())
+    with _writing(store):  # the check can take minutes: what it was run on may no longer hold
+        status = next(x.status for x in listed(store) if x.id == lesson_id)
+        if status != wanted:
+            raise Refused(f"lesson {lesson_id} is now {status}: someone else decided it meanwhile")
+        if verb == "approve" and approved(store, lesson.hostel) != others:
+            raise Refused("the approved lessons changed while the cases were replayed, so what was checked "
+                          "is out of date: run approve again")  # fmt: skip
+        db.update(store, "lessons", lesson_id, status=becomes, decided_by=by, decided_at=now.isoformat())
     return next(x for x in listed(store) if x.id == lesson_id)
 
 

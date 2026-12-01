@@ -181,6 +181,18 @@ def room_name_problem(name: str, reserved) -> str | None:
     return None
 
 
+def names_used(text: str, names) -> set:
+    """Which of these names the message says. Where one sits inside a longer one, as "library" does in "old
+    library", only the longer was said there."""
+    said, found = plain_words(text), []
+    for name in names:
+        wanted = plain_words(name)
+        found += [(at, at + len(wanted), name) for at in range(len(said) - len(wanted) + 1)
+                  if wanted and said[at : at + len(wanted)] == wanted]  # fmt: skip
+    return {name for start, end, name in found
+            if not any(a <= start and end <= b and b - a > end - start for a, b, _ in found)}  # fmt: skip
+
+
 def names_in(text: str, name: str) -> bool:
     """Whether the message uses the name, as whole words in a row."""
     said, wanted = plain_words(text), plain_words(name)

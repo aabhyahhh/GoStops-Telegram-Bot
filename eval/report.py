@@ -320,8 +320,9 @@ def _reopened(requests) -> set:
 
 
 def _minutes_to_resolution(requests, daytime: bool) -> str:
+    # a card a person decided is finished too, though its request stays marked as escalated
     taken = [(r.resolved_at - r.ts).total_seconds() / 60 for r in requests
-             if r.outcome == "resolved" and r.resolved_at
+             if r.outcome in ("resolved", "escalated") and r.resolved_at
              and (r.ts.astimezone(policy.IST).hour in DAY_HOURS) is daytime]  # fmt: skip
     if not taken:
         return "n/a"
@@ -361,7 +362,7 @@ def _week(requests, cards, reopened, now) -> dict:
 
 def _fix_status(members, taught) -> str:
     """What has been done about a group of failures: a lesson made from one of them."""
-    sources = {(request.log, number) for request in members for number in request.rows}
+    sources = {(request.source, number) for request in members for number in request.rows}
     ours = [lesson for lesson in taught if (lesson.source_log, lesson.source_request) in sources]
     if approved := [lesson for lesson in ours if lesson.status == "approved"]:
         since = min(datetime.fromisoformat(lesson.decided_at) for lesson in approved) + FIX_TIME
@@ -422,6 +423,10 @@ def weekly(logs, store, now: datetime) -> str:
 # --- alerts [design: feedback loop, part 4] ----------------------------------------------------------------
 
 GONE_WRONG_ABOVE = 10  # more than 1 change in 10 with a 👎, an undo or an override
+# What the log says when a tool itself broke. Anything else it logs as an error is a tool saying no, such as
+# "the payment failed" or "that bed is taken": a normal answer.
+TOOL_FAULTS_LOGGED = frozenset({"ToolTimeout", "ToolServerError", "PartialFailure", "SchemaError",
+                                "UnknownTool", "BadArguments"})  # fmt: skip
 TOOL_FAILING_ABOVE = 10  # more than 1 call in 10 ...
 TOOL_CALLS_AT_LEAST = 5  # ... once there are this many to judge by
 
@@ -464,7 +469,7 @@ def alerts_of(opened, now: datetime) -> list[Alert]:
         for call in conn.execute("SELECT name, error, verified, ts FROM tool_calls ORDER BY id"):
             if since <= datetime.fromisoformat(call["ts"]) < now:
                 calls[call["name"]] += 1
-                failed[call["name"]] += call["error"] is not None or call["verified"] == 0
+                failed[call["name"]] += call["error"] in TOOL_FAULTS_LOGGED or call["verified"] == 0
     found += [Alert(f"tool:{tool}:{week}",
                     f"{tool} failed {failed[tool]} of {total} calls in the last 7 days")
               for tool, total in sorted(calls.items())

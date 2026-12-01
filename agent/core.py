@@ -598,7 +598,8 @@ class Agent:
         if "lessons" not in self.on or event.chat != "hostel":
             return []
         approved = self.lessons(event.group_hostel)
-        return [lesson for lesson in approved if policy.names_in(event.text, lesson.room_name)]
+        said = policy.names_used(event.text, [lesson.room_name for lesson in approved])
+        return [lesson for lesson in approved if lesson.room_name in said]
 
     def _spoken(self, event, sender, devanagari: bool) -> str:
         """The language for a reply to something the model has not read: Devanagari if the message is in it,
