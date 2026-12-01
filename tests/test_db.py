@@ -19,7 +19,6 @@ TABLES = {
     "requests",
     "tool_calls",
     "actions",
-    "lessons",
 }
 
 

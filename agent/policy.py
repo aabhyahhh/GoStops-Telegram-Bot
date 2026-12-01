@@ -152,6 +152,41 @@ def _has(said: str, value) -> bool:
 MUST_BE_SAID = {"locker_reset"}  # a reset cannot be undone (D3)
 
 
+def plain_words(text: str) -> list[str]:
+    """The message's words: letters, combining marks and digits, so Devanagari words stay whole."""
+    said = said_plainly(text)
+    return "".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in said).split()
+
+
+# --- lessons [design: feedback loop, part 3] ---------------------------------------------------------------
+# SPEC section 13.
+ERROR_LABELS = frozenset({"U1", "U2", "U3", "E1", "P1", "T1", "G1", "R1", "X1"})
+ROOM_NAME_WORDS, ROOM_NAME_LETTERS = 3, (3, 30)
+
+
+def room_name_problem(name: str, reserved) -> str | None:
+    """Why `name` cannot be a hostel's name for a room, or None. It becomes part of what the model is told, so
+    it is held to plain words: no digits, no punctuation, nothing invisible, no word the agent already
+    reads."""
+    words = said_plainly(name).split()
+    if not 1 <= len(words) <= ROOM_NAME_WORDS:
+        return f"a room name is 1 to {ROOM_NAME_WORDS} words"
+    if any(unicodedata.category(ch)[0] not in "LM" for word in words for ch in word):
+        return "a room name is letters only: no numbers, punctuation or hidden characters"
+    fewest, most = ROOM_NAME_LETTERS
+    if not fewest <= len(" ".join(words)) <= most:
+        return f"a room name is {fewest} to {most} characters"
+    if taken := next((word for word in words if word in reserved), None):
+        return f'"{taken}" is a word the agent already reads for something else'
+    return None
+
+
+def names_in(text: str, name: str) -> bool:
+    """Whether the message uses the name, as whole words in a row."""
+    said, wanted = plain_words(text), plain_words(name)
+    return bool(wanted) and any(said[i : i + len(wanted)] == wanted for i in range(len(said)))
+
+
 def takes_back(text: str) -> bool:
     """Whether the message has a word saying not to do something."""
     said = said_plainly(text)
@@ -341,6 +376,18 @@ def may_answer(actor: Actor, hostel: str, *, asker: str | None, bare: bool, poin
     if only_asker:  # insisting on one's own edited charge (D30)
         return actor.staff_id == asker
     return not bare or pointed or actor.staff_id == asker
+
+
+def may_teach(actor: Actor, hostel: str) -> bool:
+    """Corrections, labels and lessons are an approver's, for their own hostel."""
+    return belongs(actor, hostel) and actor.role == "approver"
+
+
+def may_be_corrected(outcome: str | None, feedback: str | None, flags, override: str | None) -> bool:
+    """Whether something besides the agent says this request may have gone wrong, or it could not finish it.
+    What the agent alone counts as done is never learned from: silence is not success."""
+    return (feedback == "down" or "undone" in flags or override is not None
+            or outcome in ("asked", "escalated"))  # fmt: skip
 
 
 def may_decide_card(actor: Actor) -> bool:

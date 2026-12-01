@@ -6,7 +6,6 @@ same rules as any request (agent/gate.py); who may answer is in agent/policy.py.
 
 import json
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -127,8 +126,7 @@ def withdraw(conn, hostel: str, chat_id, message_id: int, now: datetime) -> None
 
 def words_of(text: str) -> list[str]:
     """Letters, combining marks and digits, so Devanagari words stay whole."""
-    said = policy.said_plainly(text)
-    return "".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in said).split()
+    return policy.plain_words(text)
 
 
 def _known(kind: str) -> set[str]:

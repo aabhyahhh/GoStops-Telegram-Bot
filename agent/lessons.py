@@ -1,0 +1,208 @@
+"""Lessons [design: feedback loop, part 3]. One kind: at this hostel, a name staff use means a room.
+
+A person corrects a request, code drafts the lesson from checked fields, a person approves it, and it can be
+taken back. The line the model is given is built here from the name and the room number alone: nothing else
+typed in a chat reaches it. Lessons live in a database of their own, so they outlive the bot's mock world.
+
+python -m agent.lessons correct REQUEST --room-name NAME --room NUMBER --by STAFF
+python -m agent.lessons list | label REQUEST --label U1 --by STAFF
+python -m agent.lessons approve N --by STAFF | reject N --by STAFF | rollback N --by STAFF
+"""
+
+import argparse
+import sys
+from dataclasses import dataclass, fields
+from datetime import datetime
+from pathlib import Path
+
+from agent import db, followups, gate, memory, policy, signals
+
+ROOT = Path(__file__).resolve().parent.parent
+LIVE_LOG = ROOT / "gostops-live.db"
+STORE = ROOT / "gostops-lessons.db"
+# Every word the agent already reads for itself: none of them can be taken as the name of a room.
+RESERVED = frozenset(
+    word
+    for phrase in [
+        *(w for words in policy.ACTION_WORDS.values() for w in words),
+        *policy.NOT_TO_BE_DONE,
+        *(p for phrases in policy.LINK_PHRASES.values() for p in phrases),
+        *(w for words in memory.ANSWER_WORDS.values() for w in words),
+    ]
+    for word in policy.plain_words(phrase)
+)
+MOVES = {"approve": ("proposed", "approved"), "reject": ("proposed", "rejected"),
+         "rollback": ("approved", "rolled_back")}  # fmt: skip
+
+
+class Refused(Exception):
+    """Why a correction, a label or a decision is not allowed."""
+
+
+@dataclass(frozen=True)
+class Lesson:
+    id: int
+    hostel: str
+    room_name: str
+    room: str
+    status: str
+    source_log: str
+    source_request: int
+    proposed_by: str
+    created_at: str
+    decided_by: str | None = None
+    decided_at: str | None = None
+
+
+def line(lesson: Lesson) -> str:
+    """The one sentence the model is given."""
+    return f'- "{lesson.room_name}" is the name of room {lesson.room}.'
+
+
+def open_store(path) -> "db.sqlite3.Connection":
+    store = db.connect(path)
+    store.executescript(db.LESSONS_SCHEMA)
+    return store
+
+
+def _read(rows) -> list[Lesson]:
+    return [Lesson(**{f.name: row[f.name] for f in fields(Lesson)}) for row in rows]
+
+
+def listed(store) -> list[Lesson]:
+    return _read(store.execute("SELECT * FROM lessons ORDER BY id"))
+
+
+def approved(store, hostel: str) -> list[Lesson]:
+    """The only lessons the agent may use."""
+    return _read(store.execute("SELECT * FROM lessons WHERE hostel = ? AND status = 'approved' ORDER BY id",
+                               (hostel,)))  # fmt: skip
+
+
+def _teacher(log, by: str, hostel: str) -> None:
+    if not policy.may_teach(gate.actor_for(log, by), hostel):
+        raise Refused(f"only an approver of {hostel} can do this, and {by} is not one")
+
+
+def _request(log, log_name: str, row_id: int) -> signals.Request:
+    signals.reconcile(log)  # so that an undo or a reversal done since is counted
+    for found in signals.requests(log, log_name):
+        if row_id in found.rows:
+            if found.hostel is None:
+                raise Refused(f"request {row_id} did not come from a hostel group")
+            return found
+    raise Refused(f"there is no request {row_id} in {log_name}")
+
+
+def _check_label(label: str) -> None:
+    if label not in policy.ERROR_LABELS:
+        raise Refused(f"{label} is not an error label: {', '.join(sorted(policy.ERROR_LABELS))}")
+
+
+def label(log, log_name: str, request_id: int, label: str, by: str) -> None:
+    """A person's label for a mistake of any kind."""
+    _check_label(label)
+    found = _request(log, log_name, request_id)
+    _teacher(log, by, found.hostel)
+    db.update(log, "requests", found.id, error_label=label)
+
+
+def correct(store, log, log_name: str, request_id: int, room_name: str, room: str, by: str, now: datetime,
+            label: str = "U3") -> Lesson:  # fmt: skip
+    """Draft a lesson from what a person says was meant. Nothing is used until it is approved."""
+    _check_label(label)
+    found = _request(log, log_name, request_id)
+    _teacher(log, by, found.hostel)
+    if not policy.may_be_corrected(found.outcome, found.feedback, found.flags, found.override):
+        raise Refused("nothing says this request went wrong: it needs a thumbs-down, an undo, a reversal, "
+                      "or to have ended in a question or with a person")  # fmt: skip
+    if not log.execute("SELECT 1 FROM rooms WHERE hostel_id = ? AND number = ?",
+                       (found.hostel, str(room))).fetchone():  # fmt: skip
+        raise Refused(f"{found.hostel} has no room {room}")
+    if problem := policy.room_name_problem(room_name, RESERVED):
+        raise Refused(problem)
+    name = " ".join(policy.plain_words(room_name))
+    texts = [log.execute("SELECT raw_text FROM requests WHERE id = ?", (row,)).fetchone()[0]
+             for row in found.rows]  # fmt: skip
+    if not any(policy.names_in(text, name) for text in texts):
+        raise Refused(f'"{name}" is not in that message')
+    if followups.names_a_guest(log, found.hostel, name):
+        raise Refused(f'"{name}" has a guest\'s name in it')
+    if store.execute("SELECT 1 FROM lessons WHERE hostel = ? AND room_name = ? "
+                     "AND status IN ('proposed', 'approved')", (found.hostel, name)).fetchone():  # fmt: skip
+        raise Refused(f'{found.hostel} already has a lesson for "{name}": roll it back or reject it first')
+    db.update(log, "requests", found.id, error_label=label)
+    number = db.insert(store, "lessons", hostel=found.hostel, room_name=name, room=str(room),
+                       status="proposed", source_log=log_name, source_request=found.id, proposed_by=by,
+                       created_at=now.isoformat())  # fmt: skip
+    return next(lesson for lesson in listed(store) if lesson.id == number)
+
+
+def decide(store, log, lesson_id: int, verb: str, by: str, now: datetime) -> Lesson:
+    """Approve or reject a proposed lesson, or roll back an approved one."""
+    lesson = next((x for x in listed(store) if x.id == lesson_id), None)
+    if lesson is None:
+        raise Refused(f"there is no lesson {lesson_id}")
+    _teacher(log, by, lesson.hostel)
+    wanted, becomes = MOVES[verb]
+    if lesson.status != wanted:
+        raise Refused(f"lesson {lesson_id} is {lesson.status}: only a {wanted} one can be {becomes}")
+    db.update(store, "lessons", lesson_id, status=becomes, decided_by=by, decided_at=now.isoformat())
+    return next(x for x in listed(store) if x.id == lesson_id)
+
+
+# --- the commands ----------------------------------------------------------------------------------------
+
+
+def _show(lesson: Lesson) -> str:
+    return (f"lesson {lesson.id} [{lesson.status}] {lesson.hostel}: {line(lesson)[2:]} "
+            f"(from {lesson.source_log}#{lesson.source_request}, by {lesson.proposed_by})")  # fmt: skip
+
+
+def _arguments(argv):
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--log", type=Path, default=LIVE_LOG, help="the request log to read")
+    shared.add_argument("--store", type=Path, default=STORE, help="where lessons are kept")
+    parser = argparse.ArgumentParser(prog="python -m agent.lessons", description="Teach the agent, by hand.")
+    commands = parser.add_subparsers(dest="what", required=True)
+    commands.add_parser("list", parents=[shared])
+    for what in ("correct", "label", *MOVES):
+        one = commands.add_parser(what, parents=[shared])
+        one.add_argument("number", type=int, help="a request number, or a lesson number to decide")
+        one.add_argument("--by", required=True, help="your staff ID: an approver's")
+        if what == "correct":
+            one.add_argument("--room-name", required=True)
+            one.add_argument("--room", required=True)
+            one.add_argument("--label", default="U3")
+        if what == "label":
+            one.add_argument("--label", required=True)
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> None:
+    args = _arguments(argv)
+    if args.what == "list":
+        found = listed(open_store(args.store))
+        print("\n".join(map(_show, found)) or "no lessons")
+        return
+    if not args.log.is_file():
+        sys.exit(f"no log at {args.log}")
+    log, now = db.connect(args.log), datetime.now(policy.IST)
+    try:
+        if args.what == "label":
+            label(log, args.log.name, args.number, args.label, args.by)
+            print(f"request {args.number} labelled {args.label}")
+            return
+        store = open_store(args.store)
+        if args.what == "correct":
+            lesson = correct(store, log, args.log.name, args.number, args.room_name, args.room, args.by, now,
+                             args.label)  # fmt: skip
+        else:
+            lesson = decide(store, log, args.number, args.what, args.by, now)
+        print(_show(lesson))
+    except Refused as why:
+        sys.exit(str(why))
+
+
+if __name__ == "__main__":
+    main()

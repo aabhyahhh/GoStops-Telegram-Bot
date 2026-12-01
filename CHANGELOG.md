@@ -15,6 +15,16 @@ table is in [runs/SUMMARY.md](runs/SUMMARY.md). "Passed" is cases per repeat.
 - `signals.requests` counts a request once, however many rows it took (a question and its answers; a message
   saved during an outage).
 
+### Lessons: correct, approve, roll back
+
+`python -m agent.lessons correct|label|list|approve|reject|rollback` (`agent/lessons.py`). One kind of lesson: a
+name this hostel's staff use for a room. Only an approver, only for a request that something besides the agent says
+went wrong (a 👎, an undo, a reversal) or that ended in a question or with a person. The name is 1 to 3 words of
+letters that the agent does not already read as something else ("library" can be one; "library room" cannot,
+because "room" already means something), must be in that message, and may not be a guest's name. The line the
+model gets is built from the name and room number alone. Lessons live in their own database
+(`gostops-lessons.db`), so they outlive the mock world. Nothing uses them yet.
+
 ## v2: understanding and conversation (R3), 1 Dec
 
 | Metric | R2 (v1) | R3 (v2) |

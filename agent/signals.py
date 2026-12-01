@@ -30,6 +30,7 @@ class Request:
     label: str | None
     resolved_at: datetime | None
     lesson_ids: list
+    rows: tuple  # the IDs of its rows in the log
 
 
 # --- reconciliation ----------------------------------------------------------------------------------------
@@ -136,5 +137,6 @@ def requests(conn, log: str) -> list[Request]:
             feedback="down" if "down" in said else "up" if "up" in said else None,
             override=_last(chain, "human_override"), label=_last(chain, "error_label"),
             resolved_at=datetime.fromisoformat(finished) if finished else None,
-            lesson_ids=sorted({i for row in chain for i in row["lessons"] or []})))  # fmt: skip
+            lesson_ids=sorted({i for row in chain for i in row["lessons"] or []}),
+            rows=tuple(row["id"] for row in chain)))  # fmt: skip
     return found

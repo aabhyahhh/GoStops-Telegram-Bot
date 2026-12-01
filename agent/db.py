@@ -90,10 +90,15 @@ CREATE TABLE approvals (
     state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'rejected', 'stale')),
     decided_by TEXT REFERENCES staff(id), decided_at TEXT, reason TEXT, created_at TEXT NOT NULL
 );
-CREATE TABLE lessons (
-    id INTEGER PRIMARY KEY, text TEXT NOT NULL, source_case_ids TEXT NOT NULL,
+"""
+
+# Kept apart from the log (agent/lessons.py), so that approved lessons outlive the mock world.
+LESSONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS lessons (
+    id INTEGER PRIMARY KEY, hostel TEXT NOT NULL, room_name TEXT NOT NULL, room TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('proposed', 'approved', 'rejected', 'rolled_back')),
-    created_at TEXT NOT NULL, decided_at TEXT
+    source_log TEXT NOT NULL, source_request INTEGER NOT NULL, proposed_by TEXT NOT NULL,
+    created_at TEXT NOT NULL, decided_by TEXT, decided_at TEXT
 );
 """
 
@@ -105,7 +110,6 @@ JSON_COLUMNS = {
     "result",
     "undo",
     "snapshot",
-    "source_case_ids",
     "pending",
     "lessons",
 }
