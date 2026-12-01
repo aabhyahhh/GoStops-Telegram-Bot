@@ -320,12 +320,15 @@ def belongs(actor: Actor, hostel: str) -> bool:
     return actor.role is not None and not actor.is_bot and actor.hostel_id in ("*", hostel)
 
 
-def may_answer(actor: Actor, hostel: str, *, asker: str | None, bare: bool, pointed: bool) -> bool:
+def may_answer(actor: Actor, hostel: str, *, asker: str | None, bare: bool, pointed: bool,
+               only_asker: bool = False) -> bool:  # fmt: skip
     """Whether this person's message may be taken as the answer to a question (SPEC section 8, D36). A bare
     number counts only from whoever was asked, or when it points at the question (Telegram's Reply, a button).
     Pointing never widens who may answer. What the answer then does is decided by the rules, for them."""
     if not belongs(actor, hostel):
         return False
+    if only_asker:  # insisting on one's own edited charge (D30)
+        return actor.staff_id == asker
     return not bare or pointed or actor.staff_id == asker
 
 

@@ -483,6 +483,8 @@ class Agent:
                 row["language"] = language = found["language"]
             request_id = db.log_request(self.conn, **row, intent="edit_after_acting")
             reply = Reply("act", "T0", say(language, "edit.already", done=done))
+            if "followups" in self.on:
+                reply = gate.after_edit(self, event, sender, request_id, wanted, row, reply)
             return self._close(request_id, reply, started)
         if not wanted:
             request_id = db.log_request(self.conn, **row, intent="not_a_request")

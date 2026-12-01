@@ -384,6 +384,11 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
     decision = policy.decide(intent, entities, actor, view)
     if decision.flags:
         db.update(agent.conn, "requests", request_id, flags=sorted(decision.flags))
+    if earlier and earlier.data["asked"] == "add_difference" and decision.action != "refuse":
+        now_billed = followups.billed(view.matches[0].charges, entities["reason"]) if view.matches else None
+        if now_billed != earlier.data["billed"]:  # the difference would no longer make the total asked for
+            return to_a_person([say(language, "edit.changed")], priority=_urgency(intent, wanted),
+                               why="edit_changed", view=view)  # fmt: skip
     if "followups" in agent.on and _says_still(event.text, wanted, decision, view):
         tried = followups.fix_tried(agent.conn, hostel, intent, view.matches[0].id, request_id,
                                     event.received_at)  # fmt: skip
@@ -552,6 +557,47 @@ def _urgency(intent: str, wanted: dict) -> str:
     return priority
 
 
+# --- a message edited after the agent acted on it (SPEC section 8) ----------------------------------------
+
+
+def after_edit(agent, event, sender, request_id, wanted: list, row: dict, reply):
+    """What to add to "I have not changed anything again" when the edit changes a charge's amount [D30]."""
+    for question in memory.open_questions(agent.conn, event.group_hostel, event.chat_id, event.received_at):
+        if question.data["asked"] == "add_difference" and question.data["ids"][0] == event.message_id:
+            memory.close(agent.conn, question.request_id, "superseded")  # a newer edit replaces its offer
+    found = followups.edited_charge(agent.conn, event, wanted)
+    if found is None or found.total == found.made:
+        return reply
+    language = row["language"]
+
+    def adding(line):
+        return replace(reply, text=f"{reply.text}\n{line}")
+
+    if found.total > found.made:
+        try:
+            booking = agent._tool(request_id, "get_booking", event.group_hostel, found.booking_id)
+        except tools.ToolError:
+            return reply
+        more = {"booking_id": found.booking_id, "amount": found.total - found.made, "reason": found.reason,
+                "repeat_confirmed": True}  # the first part of it is on the bill: that is not a repeat
+        again = wanted[0] | {"entities": wanted[0]["entities"] | more, "action": "act", "asked": None}
+        db.update(agent.conn, "requests", request_id, booking_id=found.booking_id)
+        memory.remember(agent.conn, request_id, {
+            "asked": "add_difference", "intent": "add_charge", "entities": again["entities"], "wanted": again,
+            "by": sender, "language": language, "text": event.text, "at": event.received_at.isoformat(),
+            "ids": [event.message_id], "choices": [], "tries": 0, "turns": row["turns"], "total": found.total,
+            "billed": followups.billed(booking.charges, found.reason)})  # fmt: skip
+        return adding(say(language, "edit.more", total=found.total))
+    age = (event.received_at - datetime.fromisoformat(found.made_at)).total_seconds() / 60
+    if found.auto and age <= policy.UNDO_MINUTES:
+        return adding(say(language, "edit.lower"))
+    lowered = {"booking_id": found.booking_id, "amount": found.total, "reason": found.reason}
+    agent._escalate(request_id, event, "add_charge", lowered, "P2",
+                    snapshot=snapshot_of("edit_lowered", None, None))  # fmt: skip
+    text = f"{reply.text}\n{say(language, 'escalated')}"
+    return core.Reply("escalate", None, text, priority="P2")
+
+
 # --- an answer to a question (D36) -------------------------------------------------------------------------
 
 
@@ -586,7 +632,8 @@ def take_answer(agent, event, sender, row, devanagari, started):
         return None
     theirs = [(q, reading) for q, reading in found
               if policy.may_answer(actor, hostel, asker=q.data["by"], bare=reading.bare,
-                                   pointed=bool(pointed))]  # fmt: skip
+                                   pointed=bool(pointed),
+                                   only_asker=q.data["asked"] == "add_difference")]  # fmt: skip
     if not theirs:
         # A colleague's bare number is read as a new message; an outsider's answer is dropped.
         return None if policy.belongs(actor, hostel) else ignore()

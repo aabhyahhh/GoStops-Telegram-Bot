@@ -125,6 +125,8 @@ WHY = {
     "model": "the agent judged that a person has to handle this",
     "unsettled": "asked twice, and the answers did not settle it",
     "still_failing": "the agent's fix did not hold, so it was not repeated",
+    "edit_lowered": "an edit lowered a charge after it was made: check what is owed",
+    "edit_changed": "an edit raised a charge, and the bill changed before the difference was added",
 }  # fmt: skip
 NEEDS_APPROVER = {
     "add_charge": f"a charge above Rs {policy.AUTO_CAP} needs an approver",

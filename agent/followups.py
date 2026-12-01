@@ -36,6 +36,65 @@ def _minutes(moment: str, now: datetime) -> float:
     return (now - datetime.fromisoformat(moment)).total_seconds() / 60
 
 
+@dataclass(frozen=True)
+class Edit:
+    """An edited message that changes the amount of the one charge the message made."""
+
+    booking_id: str
+    reason: str
+    made: int  # what was charged
+    total: int  # what the edit now says
+    auto: bool
+    made_at: str
+
+
+# The message's own requests, and whatever answered their questions, however many steps on.
+_MESSAGE = (
+    "WITH RECURSIVE mine(id) AS (SELECT id FROM requests WHERE message_id = ? AND hostel_id IS ? "
+    "AND chat_id IS ? UNION SELECT c.id FROM requests c JOIN mine ON c.parent_id = mine.id) "
+)
+_CHANGES = (
+    "SELECT DISTINCT a.* FROM tool_calls t JOIN actions a ON a.id = json_extract(t.result, '$.id') "
+    "AND a.tool = t.name WHERE t.request_id IN mine AND t.error IS NULL"
+)
+_FIRST_READING = (
+    "SELECT entities FROM requests WHERE id IN mine AND intent = 'add_charge' ORDER BY id LIMIT 1"
+)
+
+
+def edited_charge(conn, event, wanted: list) -> Edit | None:
+    """None unless the message made exactly one change, a charge still on the bill, and the edit is that
+    charge with the same booking and reason."""
+    if len(wanted) != 1 or wanted[0]["intent"] != "add_charge":
+        return None
+    entities = wanted[0]["entities"]
+    total = entities.get("amount")
+    if type(total) is not int:
+        return None
+    here = (event.message_id, event.group_hostel, event.chat_id)
+    made = conn.execute(_MESSAGE + _CHANGES, here).fetchall()
+    if len(made) != 1 or made[0]["tool"] != "add_charge" or made[0]["undone_at"] is not None:
+        return None
+    charged = json.loads(made[0]["result"])
+    first = conn.execute(_MESSAGE + _FIRST_READING, here).fetchone()
+    before = json.loads(first["entities"] or "{}") if first else {}
+    if entities.get("booking_id"):
+        same_booking = str(entities["booking_id"]).upper() == made[0]["booking_id"]
+    else:
+        same_booking = entities.get("room") is not None and entities.get("room") == before.get("room")
+    same_reason = policy.reason_words(entities.get("reason")) == policy.reason_words(charged["reason"])
+    if not (same_booking and same_reason):
+        return None
+    return Edit(made[0]["booking_id"], charged["reason"], charged["amount"], total, bool(made[0]["auto"]),
+                made[0]["created_at"])  # fmt: skip
+
+
+def billed(charges, reason: str) -> list:
+    """The booking's charges for this reason, as [charge ID, amount]."""
+    wanted = policy.reason_words(reason)
+    return sorted([c.id, c.amount] for c in charges if policy.reason_words(c.reason) == wanted)
+
+
 def names_a_guest(conn, hostel: str, text: str) -> bool:
     """Whether any word is the first name of one of this hostel's guests, however short."""
     rows = conn.execute("SELECT g.name FROM guests g JOIN bookings b ON b.guest_id = g.id "

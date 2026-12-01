@@ -17,6 +17,15 @@ the difference comes from this change only.
 
 Against R2: 21 cases fixed, none newly failing.
 
+### A charge raised by editing the message ("followups"), 1 Dec (D9)
+
+The edit itself changes nothing. If the sender then insists, only the difference is added, under the normal rules
+(D30). D9 fixed, E8 still passes: 158 to 159 of 164, wrong-action rate 0.017 to 0.000.
+
+**A hole in the approved plan, closed before building:** the difference is added only if the booking's charges for
+that reason are as they were at the edit. Otherwise, after the first Rs 200 had been undone, "haan" would have
+added Rs 100 and left a total of 100 instead of 300.
+
 ### Follow-ups ("followups"), 1 Dec (D5 D6 F2 H5)
 
 Code, not the model, says what a message points back to, and only when nothing in it could mean another booking.

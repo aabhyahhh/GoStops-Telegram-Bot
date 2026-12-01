@@ -224,6 +224,9 @@ An escalation past its deadline raises a developer alert.
 - An edited message after the agent acted: no re-act; say what already changed. If the edit raised a charge and
   the staff member then insists, add only the difference, judged by the normal tier rules, daily total included
   [gate D30]. If the edit lowered it, change nothing: offer Undo while allowed, else escalate [filled].
+  Insisting is the same person, within 30 minutes: "haan", or the new total said as the total. The difference is
+  added only if the booking's charges for that reason are as they were at the edit; otherwise a person gets it.
+  It applies when the message made exactly one charge and the edit keeps its booking and reason [filled].
 - Chatter, greetings, stickers, staff-to-staff talk, messages addressed to a human (`@manager`): ignore. A message
   that asks for an item or service is a `service_request` even if it also mentions a person [gate D27].
 - Screenshot with no caption: ask one line. Voice note: ask to type it (log `unsupported_modality`). Forwarded

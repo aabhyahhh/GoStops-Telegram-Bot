@@ -78,6 +78,10 @@ you are asked which booking. A charge on a linked booking is always asked about 
 "Abhi bhi nahi khul raha" after a reset does not reset again: it goes to a person. A plain `undo` works when you
 have exactly one change to undo.
 
+**Editing a message the agent already acted on** changes nothing. If the edit raised a charge, the reply says
+`If the total should be Rs 300, say so`; your `haan` then adds only the difference, within 30 minutes and only if
+the bill has not changed meanwhile. If it lowered the charge, it points to `undo`.
+
 Limits: the phrases are roman Hinglish only, and English staff must answer that question with `haan` or `nahi`
 (no dev or regression case shows an English "yes", and every word the agent reads has to come from one).
 

@@ -2,14 +2,15 @@
 only when nothing in it could mean another one. A charge on a linked booking is never added without asking."""
 
 import re
+from datetime import timedelta
 
 import pytest
 
-from agent import buttons, memory, policy, replies, tools
+from agent import buttons, core, memory, policy, replies, tools
 from eval import run
 from tests.test_approvals import states
 from tests.test_gate import cards, untouched
-from tests.test_memory import agent, charges, dev, open_now, send
+from tests.test_memory import START, agent, charges, dev, open_now, send
 from tests.test_pipeline import charge, request, understood
 
 SOAP = understood(charge(amount=100, reason="soap"))
@@ -355,3 +356,148 @@ def test_a_vague_still_never_leads_to_a_change():
 def test_a_vague_still_from_a_colleague_is_not_linked():
     built, reply = reset_then(vague(), sender="u4")
     assert reply.decision == "ask" and resets(built) == 1 and cards(built) == []
+
+
+# --- a charge raised by editing the message (D9, E8, D30) --------------------------------------------------
+
+
+def edit(built, text, message=1, *, minutes=1, sender="u1"):
+    """The sender edits the message `message`, `minutes` after the latest one."""
+    built.updates += 1
+    built.minutes = getattr(built, "minutes", 0) + minutes
+    when = START + timedelta(minutes=built.minutes)
+    event = core.Event(built.updates, message, "hostel", "H1", sender, "edit", text, when, when)
+    return built.agent.handle(event)
+
+
+def towel(amount, **entities):
+    return understood(charge(amount=amount, **entities))
+
+
+def edited(total=300, *answers, **entities):
+    built = agent(towel(200), towel(total, **entities), *answers)
+    send(built, dev("D9", 0))
+    return built, edit(built, dev("D9", 1))
+
+
+def test_the_edit_alone_changes_nothing_and_says_how_to_have_the_rest():
+    """E8."""
+    built, reply = edited()
+    assert (reply.decision, reply.claims_done) == ("act", False) and charges(built) == [300, 200]
+    assert "already acted" in reply.text and "If the total should be Rs 300, say so" in reply.text
+
+
+@pytest.mark.parametrize("insisting", ["haan bhai, total 300 hi lagana hai", "haan", "total 300"])
+def test_insisting_adds_only_the_difference(insisting):
+    """D9."""
+    built, _ = edited()
+    reply = send(built, insisting)
+    assert reply.claims_done and "Rs 100" in reply.text and charges(built) == [300, 200, 100]
+    assert len(built.asked) == 2 and open_now(built) == []
+
+
+def test_a_difference_as_large_as_the_first_charge_is_added_once_not_called_a_repeat():
+    built, _ = edited(400)
+    assert send(built, "haan").claims_done and charges(built) == [300, 200, 200]
+
+
+def test_a_difference_that_passes_the_days_limit_is_not_added_by_the_agent():
+    built, _ = edited(600)
+    reply = send(built, "haan")
+    assert reply.decision == "escalate" and charges(built) == [300, 200]
+
+
+@pytest.mark.parametrize("message", ["300", "haan 200 hi", "total", "haan aur AC bhi kharab hai"])
+def test_something_else_is_not_taken_as_insisting(message):
+    built, _ = edited(300, understood(is_request=False))
+    send(built, message)
+    assert charges(built) == [300, 200]
+
+
+def test_no_drops_it():
+    built, _ = edited()
+    assert send(built, "nahi").decision == "act" and charges(built) == [300, 200] and open_now(built) == []
+
+
+@pytest.mark.parametrize("reply_to", [None, 1])
+def test_only_the_person_who_edited_can_insist(reply_to):
+    built, _ = edited(300, understood(is_request=False))
+    send(built, "haan", "u4", reply_to=reply_to)
+    assert charges(built) == [300, 200]
+
+
+def test_after_thirty_minutes_there_is_nothing_to_insist_on():
+    built, _ = edited(300, understood(is_request=False))
+    send(built, "haan", minutes=31)
+    assert charges(built) == [300, 200]
+
+
+def test_a_charge_undone_before_the_edit_gets_no_offer_of_a_difference():
+    built = agent(towel(200), understood(request("undo", "act")), towel(300), understood(is_request=False))
+    send(built, "add 200 towel")
+    send(built, "undo")
+    reply = edit(built, "add 300 towel")
+    assert "say so" not in reply.text and open_now(built) == []
+    send(built, "haan")
+    assert charges(built) == [300]
+
+
+def test_if_the_first_charge_was_undone_the_difference_is_not_added():
+    """Rs 100 alone would not be the Rs 300 asked for."""
+    built, _ = edited()
+    tools.undo_last_action(built.conn, "H1", booking_id="GS11500",
+                           call=tools.Call("outside", "u1", START.isoformat(), auto=True))  # fmt: skip
+    reply = send(built, "haan")
+    assert reply.decision == "escalate" and "bill has changed" in reply.text and charges(built) == [300]
+    assert len(cards(built)) == 1
+
+
+def test_if_someone_added_more_in_between_the_difference_is_not_added():
+    built, _ = edited(300, towel(50))
+    send(built, "GS11500 pe 50 towel add karo", "u4")
+    reply = send(built, "haan")
+    assert reply.decision == "escalate" and charges(built) == [300, 200, 50]
+
+
+@pytest.mark.parametrize("entities", [
+    {"booking_id": "GS11400"}, {"reason": "laundry"}, {"amount": 200}, {"amount": None}, {"amount": -300},
+])  # fmt: skip
+def test_no_offer_unless_only_the_amount_went_up(entities):
+    second = charge(amount=300)
+    built = agent(towel(200), understood(second | {"entities": second["entities"] | entities}),
+                  understood(is_request=False))  # fmt: skip
+    send(built, "add 200 towel")
+    reply = edit(built, "edited")
+    assert "say so" not in reply.text and open_now(built) == []
+    send(built, "haan")
+    assert charges(built) == [300, 200]
+
+
+def test_a_second_edit_replaces_the_first_offer():
+    built = agent(towel(200), towel(300), towel(250))
+    send(built, "add 200 towel")
+    edit(built, "add 300 towel")
+    edit(built, "add 250 towel")
+    assert len(open_now(built)) == 1
+    assert send(built, "haan").claims_done and charges(built) == [300, 200, 50]
+
+
+def test_a_lowered_charge_changes_nothing_and_points_to_undo():
+    built, reply = edited(150)
+    assert reply.decision == "act" and "send undo" in reply.text and charges(built) == [300, 200]
+    assert open_now(built) == [] and cards(built) == []
+
+
+def test_a_charge_lowered_after_undo_has_closed_goes_to_a_person():
+    built = agent(towel(200), towel(150))
+    send(built, "add 200 towel")
+    reply = edit(built, "add 150 towel", minutes=31)
+    assert (reply.decision, reply.priority) == ("escalate", "P2") and charges(built) == [300, 200]
+    assert "lowered" in buttons.card_text(built.conn, cards(built)[0]["id"])
+
+
+def test_without_the_part_an_edit_is_only_reported():
+    built = agent(towel(200), towel(300), without=("followups",))
+    send(built, "add 200 towel")
+    reply = edit(built, "add 300 towel")
+    assert "say so" not in reply.text and open_now(built) == []
