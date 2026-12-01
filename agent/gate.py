@@ -237,7 +237,7 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
     this message answered, if it answered one."""
     if "memory" in agent.on and earlier is None:
         memory.supersede(agent.conn, event.group_hostel, event.chat_id, sender, wanted["intent"],
-                         event.received_at)  # fmt: skip
+                         event.message_id, event.received_at)  # fmt: skip
     request_id = agent._open(row, wanted)
     intent, hostel = wanted["intent"], event.group_hostel
     entities = wanted["entities"] | {"confidence": wanted["confidence"]}
@@ -289,12 +289,16 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
     if action == "ignore":
         return close(core.Reply("ignore"))
     if action == "ask":
+        again = earlier is not None and earlier.data["asked"] == question
+        tries = earlier.data["tries"] + 1 if again else 0
+        if tries > memory.ASKED_AGAIN:  # not going round in circles: a person takes it, with both messages
+            return to_a_person([], priority=wanted["priority"] or "P2", why="unsettled", view=view)
         line = say(language, "ask.what_for", subject=subject) if subject else say(language, f"ask.{question}")
         if "memory" in agent.on and intent in REMEMBERED:
             memory.remember(agent.conn, request_id, {
                 "asked": question, "intent": intent, "entities": wanted["entities"], "wanted": wanted,
                 "by": sender, "language": language, "text": event.text,
-                "at": event.received_at.isoformat(), "ids": [event.message_id], "choices": [], "tries": 0,
+                "at": event.received_at.isoformat(), "ids": [event.message_id], "choices": [], "tries": tries,
                 "turns": row["turns"]})
         return close(core.Reply("ask", tier, line, asked=question))
 
@@ -360,31 +364,67 @@ def take_answer(agent, event, sender, row, devanagari, started):
     def is_guest(name):
         return bool(tools.find_booking(agent.conn, hostel, name=name))
 
+    actor = actor_for(agent.conn, sender)
+
+    def ignore():
+        core.log.info("[u%s] an answer from someone who may not answer: ignored", event.update_id)
+        return agent._close(db.log_request(agent.conn, **row), core.Reply("ignore"), started)
+
+    def ask_which():
+        """SPEC section 8: never choose between two open questions."""
+        language = "deva" if devanagari else opens[-1].data["language"]
+        request_id = db.log_request(agent.conn, **row | {"language": language})
+        core.log.info("[u%s] could answer more than one open question: asking which", event.update_id)
+        reply = core.Reply("ask", text=say(language, "ask.which_open"), asked="which_request")
+        return agent._close(request_id, reply, started)
+
+    if not pointed and not _one_message(opens) and memory.is_yes(event.text):
+        return ask_which() if policy.belongs(actor, hostel) else ignore()
     found = [(q, reading) for q in pointed or opens
              if (reading := memory.read(q.data, event.text, is_guest))]  # fmt: skip
     if not found:
         return None
-    actor = actor_for(agent.conn, sender)
     theirs = [(q, reading) for q, reading in found
               if policy.may_answer(actor, hostel, asker=q.data["by"], bare=reading.bare,
                                    pointed=bool(pointed))]  # fmt: skip
     if not theirs:
-        if policy.belongs(actor, hostel):
-            return None  # a colleague's bare number: read as a new message
-        core.log.info("[u%s] an answer from someone who may not answer: ignored", event.update_id)
-        return agent._close(db.log_request(agent.conn, **row), core.Reply("ignore"), started)
-    question, reading = theirs[-1]  # the latest asked
-    if reading.needs_model:
-        return ToCheck(question, reading)
-    return carry_on(agent, event, sender, row, devanagari, question, reading, started)
+        # A colleague's bare number is read as a new message; an outsider's answer is dropped.
+        return None if policy.belongs(actor, hostel) else ignore()
+    if len(theirs) > 1:
+        if not _one_message([q for q, _ in theirs]):
+            return ask_which()
+        meanings = {(q.data["asked"], reading.kind, json.dumps(reading.updates, sort_keys=True))
+                    for q, reading in theirs}  # fmt: skip
+        if len(meanings) > 1:
+            return _one_at_a_time(agent, event, row, devanagari, [q for q, _ in theirs], started)
+    if any(reading.needs_model for _, reading in theirs):
+        return ToCheck(tuple(theirs))
+    return carry_on(agent, event, sender, row, devanagari, theirs, started)
+
+
+def _one_message(questions) -> bool:
+    """Whether these questions all came out of one staff message: the model split it into several requests."""
+    return len({q.data["ids"][0] for q in questions}) <= 1
+
+
+def _one_at_a_time(agent, event, row, devanagari, questions, started):
+    """Two different questions on one message, both fitting: Reply cannot tell them apart. Neither is guessed;
+    both are closed so that nothing is left waiting, and each is asked to be sent on its own."""
+    for question in questions:
+        memory.close(agent.conn, question.request_id, "ambiguous")
+    language = "deva" if devanagari else questions[-1].data["language"]
+    request_id = db.log_request(agent.conn, **row | {"language": language})
+    core.log.info("[u%s] fits two parts of one message differently: asked to send them one at a time",
+                  event.update_id)  # fmt: skip
+    reply = core.Reply("ask", text=say(language, "ask.separately"), asked="unclear")
+    return agent._close(request_id, reply, started)
 
 
 @dataclass(frozen=True)
 class ToCheck:
     """An answer in free text: taken only if the model, asked as usual, does not call the message chat."""
 
-    question: memory.Question
-    reading: memory.Reading
+    pairs: tuple  # of (question, reading)
 
 
 def is_not_chat(found: dict) -> bool:
@@ -405,7 +445,14 @@ def _drop_or_wait(agent, event, row, devanagari, question, kind, started):
     return agent._close(request_id, core.Reply("act", "T0", say(language, "dropped")), started)
 
 
-def carry_on(agent, event, sender, row, devanagari, question, reading, started):
+def carry_on(agent, event, sender, row, devanagari, pairs, started):
+    """The answer to one question, or to the several that one message was waiting on."""
+    parts = [_carry_one(agent, event, sender, row, devanagari, question, reading, started, position)
+             for position, (question, reading) in enumerate(pairs)]  # fmt: skip
+    return core.combine(parts, once_each=True) if len(parts) > 1 else parts[0]
+
+
+def _carry_one(agent, event, sender, row, devanagari, question, reading, started, position):
     """Add what the answer gives to the request and run it again, for whoever answered."""
     if reading.kind != "answer":
         return _drop_or_wait(agent, event, row, devanagari, question, reading.kind, started)
@@ -420,7 +467,8 @@ def carry_on(agent, event, sender, row, devanagari, question, reading, started):
     language = "deva" if devanagari else asked["language"]
     row = row | {"raw_text": text, "language": language, "parent_id": question.request_id,
                  "turns": asked["turns"] + 1}  # fmt: skip
-    return serve(agent, replace(event, text=text), sender, row, language, wanted, started, earlier=question)
+    return serve(agent, replace(event, text=text), sender, row, language, wanted, started, position,
+                 earlier=question)  # fmt: skip
 
 
 # --- when a button's change cannot be confirmed ----------------------------------------------------------

@@ -345,13 +345,24 @@ class _Unconfirmed(Exception):
         self.booking = booking
 
 
-def combine(parts: list[Reply]) -> Reply:
+def _lines(parts: list[Reply], once_each: bool) -> list[str]:
+    """The parts' sentences. With `once_each`, a question or notice two parts share is said one time; a line
+    that reports a change is always kept."""
+    lines = []
+    for part in parts:
+        for line in part.text.splitlines():
+            if not once_each or part.claims_done or line not in lines:
+                lines.append(line)
+    return lines
+
+
+def combine(parts: list[Reply], once_each: bool = False) -> Reply:
     """One reply for a message with several requests: the strictest decision, the most urgent priority."""
     lead = min(parts, key=lambda r: STRICTEST_FIRST.index(r.decision))
     return Reply(
         lead.decision,
         tier=lead.tier,
-        text="\n".join(r.text for r in parts if r.text),
+        text="\n".join(_lines(parts, once_each)),
         asked=lead.asked,
         priority=min((r.priority for r in parts if r.priority), default=None),
         cause=next((r.cause for r in parts if r.cause), None),
@@ -447,8 +458,7 @@ class Agent:
             reply = Reply("ask", text=say(language, "unavailable"), asked="unclear")
             return self._close(request_id, reply, started, outcome="failed")
         if to_check and gate.is_not_chat(found):
-            return gate.carry_on(self, event, sender, row, devanagari, to_check.question, to_check.reading,
-                                 started)  # fmt: skip
+            return gate.carry_on(self, event, sender, row, devanagari, to_check.pairs, started)
         if gated:
             wanted = gate.requests_to_serve(found, event.text)
         else:
@@ -472,8 +482,9 @@ class Agent:
         if "gate" in self.on:
             from agent import gate
 
-            return combine([gate.serve(self, event, sender, row, language, r, started, position)
-                            for position, r in enumerate(wanted)])  # fmt: skip
+            parts = [gate.serve(self, event, sender, row, language, r, started, position)
+                     for position, r in enumerate(wanted)]  # fmt: skip
+            return combine(parts, once_each="memory" in self.on)
         return combine([self._serve(event, sender, row, language, r, started) for r in wanted])
 
     def _acted_on(self, event) -> str:

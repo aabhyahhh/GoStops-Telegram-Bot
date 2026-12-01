@@ -48,6 +48,7 @@ CURRENCY = {"rs", "rupees", "रुपये"}  # what may stand beside a number
 NUMBER_FOR = {"to_bed": "to_bed", "bed_unavailable": "to_bed", "from_bed": "from_bed", "locker": "locker",
               "amount": "amount"}  # fmt: skip
 LONGEST_REASON = 3  # words, besides filler
+ASKED_AGAIN = 1  # how often the same question is repeated before a person takes it
 
 
 @dataclass(frozen=True)
@@ -86,10 +87,12 @@ def open_questions(conn, hostel: str, chat_id, now: datetime) -> list[Question]:
             (now - datetime.fromisoformat(q.data["at"])).total_seconds() <= policy.QUESTION_MINUTES * 60]
 
 
-def supersede(conn, hostel: str, chat_id, sender, intent: str, now: datetime) -> None:
-    """A new request of a kind closes the same person's open question about it: it must not act later."""
+def supersede(conn, hostel: str, chat_id, sender, intent: str, message_id, now: datetime) -> None:
+    """A later request of a kind closes the same person's open question about it: it must not act later.
+    Another part of the same message is not a later request."""
     for question in open_questions(conn, hostel, chat_id, now):
-        if question.data["by"] == sender and question.data["intent"] == intent:
+        same = question.data["by"] == sender and question.data["intent"] == intent
+        if same and question.data["ids"][0] != message_id:
             close(conn, question.request_id, "superseded")
 
 
@@ -124,6 +127,10 @@ def _booking(said: list[str], rest: list[str], is_guest) -> dict | None:
     if other and not numbers and is_guest(" ".join(other)):
         return {"guest_name": " ".join(other), "booking_id": None, "room": None}
     return None
+
+
+def is_yes(text: str) -> bool:
+    return _only(words_of(text), "yes")
 
 
 def _one_number(rest: list[str]) -> int | None:
@@ -192,7 +199,8 @@ def read(question: dict, text: str, is_guest) -> Reading | None:
     elif asked == "unclear" and _states_the_action(question, text):
         updates = {}
     elif asked == "reason" and not bare:
-        plain = not any(w.isdecimal() or w in _known("yes") | _known("no") for w in rest)
+        # No digits at all: "GS11204" or "bed7" is about something else.
+        plain = not any(any(ch.isdigit() for ch in w) or w in _known("yes") | _known("no") for w in rest)
         if plain and 0 < len(rest) <= LONGEST_REASON:
             return Reading("answer", {"reason": " ".join(rest)}, needs_model=True)
     return None if updates is None else Reading("answer", updates, bare)

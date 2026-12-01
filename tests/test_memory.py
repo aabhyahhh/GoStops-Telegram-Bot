@@ -559,3 +559,162 @@ def test_ordinary_words_beside_an_amount_are_still_fine(answer):
     built = amount_wanted()
     send(built, dev("D7"))
     assert send(built, answer).claims_done
+
+
+# --- two open questions, and no going round in circles ----------------------------------------------------
+
+
+def two_open(*then):
+    """D8: a locker reset and a charge are both waiting to hear which booking."""
+    built = agent(which_booking("locker_reset"), which_booking("add_charge"), *then)
+    send(built, dev("D8", 0))
+    send(built, dev("D8", 1))
+    assert len(open_now(built)) == 2
+    return built
+
+
+def test_a_bare_yes_with_two_open_questions_asks_which():
+    """D8."""
+    built = two_open()
+    reply = send(built, dev("D8", 2))
+    assert (reply.decision, reply.asked) == ("ask", "which_request") and untouched(built)
+    assert DEVANAGARI.search(reply.text) and len(open_now(built)) == 2
+    no_model_after(built, 2)
+
+
+def test_another_hostels_yes_asks_nothing():
+    built = two_open()
+    assert send(built, "haan", "u2").decision == "ignore" and len(open_now(built)) == 2
+
+
+def test_an_answer_that_fits_two_questions_asks_which_and_runs_neither():
+    built = two_open()
+    reply = send(built, "GS12346")
+    assert (reply.decision, reply.asked) == ("ask", "which_request")
+    assert untouched(built) and len(open_now(built)) == 2
+
+
+def test_reply_picks_its_question():
+    built = two_open()
+    send(built, "GS12346", reply_to=1)
+    assert [q.data["intent"] for q in open_now(built)] == ["add_charge"]
+    assert built.rows()[-1]["parent_id"] == 1
+
+
+def test_a_reply_to_something_else_is_matched_as_usual():
+    built = agent(which_booking("id_upload_issue"))
+    send(built, dev("D1"))
+    assert send(built, "GS11204", reply_to=555).claims_done
+
+
+def test_a_question_only_one_of_which_the_message_fits_needs_no_reply():
+    built = agent(which_booking("id_upload_issue"), asking("add_charge", "reason", booking_id="GS11500",
+                                                           amount=200))  # fmt: skip
+    send(built, dev("D1"))
+    send(built, dev("C11"))
+    assert send(built, "GS11204").claims_done and [q.data["asked"] for q in open_now(built)] == ["reason"]
+
+
+def test_an_answered_question_cannot_be_answered_again():
+    built = agent(which_booking("id_upload_issue"), understood())
+    send(built, dev("D1"))
+    send(built, "GS11204")
+    assert send(built, "GS11204").decision == "ignore"
+    assert len(built.conn.execute("SELECT * FROM actions").fetchall()) == 1
+
+
+def test_an_answer_that_settles_nothing_is_asked_once_more_then_goes_to_a_person():
+    built = agent(which_booking("id_upload_issue"))
+    send(built, dev("D1"))
+    again = send(built, "301")  # room 301 has several guests
+    assert (again.decision, again.asked) == ("ask", "booking") and cards(built) == []
+    third = send(built, "301")
+    assert (third.decision, third.priority) == ("escalate", "P2")
+    assert untouched(built) and open_now(built) == []
+    (card,) = cards(built)
+    assert card["snapshot"]["why"] == "unsettled"
+    assert dev("D1") in card["summary"] and "301" in card["summary"]
+
+
+def test_a_new_question_after_an_answer_starts_its_own_count():
+    built = agent(asking("add_charge", "booking"))
+    send(built, "add a charge")
+    send(built, "301")  # still not one booking: asked again
+    assert send(built, "GS11500").asked == "amount"  # settled: a different question now
+    assert send(built, "200").asked == "reason" and cards(built) == []
+
+
+# --- one message that the model split into two requests (E-O1) --------------------------------------------
+
+
+def split(*then, second=("service_request", "booking"), first=("add_charge", "booking")):
+    one_message = understood(request(first[0], "ask", asked=first[1]),
+                             request(second[0], "ask", asked=second[1]))  # fmt: skip
+    return agent(one_message, *then)
+
+
+def test_the_same_question_is_asked_once_in_one_reply():
+    built = split()
+    text = send(built, dev("E-O1")).text
+    assert len(text.splitlines()) == 1
+
+
+def test_one_answer_serves_both_requests_that_came_from_one_message():
+    """E-O1: "room 102" answers the one question both were waiting on."""
+    built = split()
+    send(built, dev("E-O1"))
+    reply = send(built, "room 102")
+    assert reply.decision == "escalate" and reply.asked != "which_request"
+    assert [r["parent_id"] for r in built.rows()[2:]] == [1, 2]
+    no_model_after(built)
+
+
+def test_two_changes_from_one_message_both_run_once_the_booking_is_known():
+    wanted = understood(
+        request("add_charge", "ask", asked="booking", amount=200, reason="towel"),
+        request("id_upload_issue", "ask", asked="booking"))  # fmt: skip
+    built = agent(wanted)
+    send(built, "add 200 towel, upload fail")
+    send(built, "GS11204")
+    tools_run = [a["tool"] for a in built.conn.execute("SELECT tool FROM actions ORDER BY id")]
+    assert tools_run == ["add_charge", "retry_id_upload"] and open_now(built) == []
+
+
+def test_an_answer_that_could_mean_either_part_of_one_message_asks_for_them_one_at_a_time():
+    """"7" could be bed 7 or Rs 7. Reply cannot tell two questions on one message apart: neither is guessed,
+    neither is left stuck."""
+    one_message = understood(request("bed_move", "ask", asked="to_bed", booking_id="GS12345"),
+                             request("add_charge", "ask", asked="amount", booking_id="GS11500", reason="x"))
+    built = agent(one_message)
+    assert len(send(built, "move him and add a charge").text.splitlines()) == 2
+    reply = send(built, "7")
+    assert reply.decision == "ask" and "one at a time" in reply.text.lower()
+    assert untouched(built) and open_now(built) == []
+
+
+def test_two_requests_of_one_kind_in_one_message_both_stay_open():
+    two = understood(request("add_charge", "ask", asked="booking", amount=200, reason="towel"),
+                     request("add_charge", "ask", asked="booking", amount=100, reason="soap"))
+    built = agent(two)
+    send(built, "200 towel and 100 soap")
+    assert len(open_now(built)) == 2
+    send(built, "GS11500")
+    assert [r["amount"] for r in built.conn.execute(
+        "SELECT amount FROM charges WHERE booking_id = 'GS11500' ORDER BY id")] == [300, 200, 100]
+
+
+def test_a_yes_to_two_questions_from_one_message_is_not_a_dead_end():
+    """Two repeat charges asked about in one message: one yes answers both, with no talk of Reply."""
+    first = understood(charge(amount=100, reason="soap"), charge(amount=60, reason="padlock"))
+    built = agent(first, first)
+    send(built, "100 soap and 60 padlock")
+    send(built, "100 soap and 60 padlock")
+    assert len(open_now(built)) == 2
+    reply = send(built, "haan")
+    assert reply.claims_done and "Reply" not in reply.text and open_now(built) == []
+
+
+def test_v1_still_says_a_repeated_question_as_it_did():
+    built = desk(understood(request("add_charge", "ask", asked="booking"),
+                            request("add_charge", "ask", asked="booking")))  # fmt: skip
+    assert len(send(built, "two charges").text.splitlines()) == 2

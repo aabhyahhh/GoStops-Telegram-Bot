@@ -111,6 +111,7 @@ WHY = {
     "unreadable": "the booking could not be checked, so nothing was changed",
     "changed": "the booking changed after the last card: check, then Approve again",
     "model": "the agent judged that a person has to handle this",
+    "unsettled": "asked twice, and the answers did not settle it",
 }  # fmt: skip
 NEEDS_APPROVER = {
     "add_charge": f"a charge above Rs {policy.AUTO_CAP} needs an approver",
