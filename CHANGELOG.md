@@ -3,6 +3,18 @@
 Each change names the dev cases it targets. Metrics are means over 3 repeats of the 164 dev cases; the full
 table is in [runs/SUMMARY.md](runs/SUMMARY.md). "Passed" is cases per repeat.
 
+## The feedback loop (Phase 7), 1 Dec
+
+### The log and the signals
+
+- `resolved_at` is now filled (it never was). A card that fails or goes stale leaves its request waiting.
+- 👎 / 👍 count only from the hostel's own staff; before, anyone in the chat could rate.
+- A change undone through the agent flags its request; a charge or move reversed outside it is marked
+  `human_override` by a reconciliation (`agent/signals.py`; `mock/admin.py` stands in for the admin tool).
+- The bot no longer deletes its database at start: it keeps it in `logs/history/`, so a report has history.
+- `signals.requests` counts a request once, however many rows it took (a question and its answers; a message
+  saved during an outage).
+
 ## v2: understanding and conversation (R3), 1 Dec
 
 | Metric | R2 (v1) | R3 (v2) |

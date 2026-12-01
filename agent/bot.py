@@ -29,6 +29,7 @@ RETRY_SECONDS = 60  # how often messages saved during a model outage are tried a
 LONGEST_MESSAGE = 4000  # Telegram rejects more than 4096 characters
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_DB = ROOT / "gostops-live.db"
+HISTORY = ROOT / "logs" / "history"  # earlier runs' databases, kept for the weekly report (gitignored)
 log = logging.getLogger("gostops.bot")
 
 # What Telegram shows in bold: a card's title, and the agent's own field names where its wording puts them.
@@ -72,6 +73,22 @@ def settings(env) -> tuple[str, int]:
         if not env.get(name):
             sys.exit(f"{name} is not set. See .env.example.")
     return env["TELEGRAM_BOT_TOKEN"], int(env["OPS_CHAT_ID"])
+
+
+def archive(live_db: Path, history: Path, now: datetime) -> Path | None:
+    """Move an earlier run's database out of the way, keeping it. Never onto one already kept."""
+    if not live_db.exists():
+        return None
+    history.mkdir(parents=True, exist_ok=True)
+    stem = f"live-{now:%Y%m%d-%H%M%S}"
+    kept, number = history / f"{stem}.db", 2
+    while kept.exists():
+        kept, number = history / f"{stem}-{number}.db", number + 1
+    journal = live_db.with_name(live_db.name + "-journal")  # an unfinished write, if the last run was killed
+    if journal.exists():
+        journal.rename(kept.with_name(kept.name + "-journal"))
+    live_db.rename(kept)
+    return kept
 
 
 def report_setup(conn, local_staff: Path, ops_chat: int) -> None:
@@ -301,7 +318,9 @@ def main() -> None:
     lock = db.claim(LIVE_DB.with_suffix(".lock"))  # held until this process ends
     if lock is None:
         sys.exit("Another copy of this bot is already running on this machine. Stop it, then start again.")
-    LIVE_DB.unlink(missing_ok=True)  # the mock world starts fresh every time the bot starts
+    # The mock world starts fresh every time the bot starts; the last run's log is kept for the weekly report.
+    if kept := archive(LIVE_DB, HISTORY, datetime.now(core.IST)):
+        log.info("the last run's log is kept in %s", kept.name)
     conn = db.connect(LIVE_DB)
     seed.build(conn, today=core.today(datetime.now(core.IST)), local_staff=seed.LOCAL_STAFF_FILE)
     report_setup(conn, seed.LOCAL_STAFF_FILE, ops_chat)

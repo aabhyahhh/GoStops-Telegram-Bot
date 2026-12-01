@@ -224,6 +224,8 @@ def _press(conn, toolbox, staff_id: str, data: str, now: datetime, agent) -> Pre
         request = db.get_request(conn, number)
         if request is None:
             return Pressed(say("english", "tap.missing"), alert=True)
+        if not policy.belongs(_actor(conn, staff_id), request["hostel_id"]):  # a signal from its own staff
+            return Pressed(say(_language(request), "tap.staff_only"), alert=True, request=number)
         db.update(conn, "requests", number, feedback=verb)
         return Pressed(say(_language(request), "tap.thanks"), request=number)
     if verb == "undo":
@@ -251,6 +253,7 @@ def _decide(conn, actor, staff_id, verb, card_id, now, agent) -> Pressed:
                        card=(fresh, card_text(conn, fresh)) if fresh else None)  # fmt: skip
     state = "approved" if verb == "approve" else "rejected"
     db.update(conn, "approvals", card_id, state=state, decided_by=actor.staff_id, decided_at=now.isoformat())
+    db.update(conn, "requests", request["id"], resolved_at=now.isoformat())
     return Pressed(say(language, "tap.recorded"), close=True,
                    post=(request["chat_id"], request["message_id"],
                          say(language, f"card.{state}")))  # fmt: skip

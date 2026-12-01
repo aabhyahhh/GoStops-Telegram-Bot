@@ -292,6 +292,13 @@ confidence, risk tier, decision, every tool call (arguments and result), outcome
 human override, feedback, error label.
 
 A reconciliation job marks a request `human override` when someone reverses an agent change in the mock admin.
+[filled, 1 Dec] It looks at charges and bed moves, the changes that can be reversed (`python -m mock.admin
+reverse N` stands in for the admin tool); a change the agent itself later moved or undid does not count, nor does
+a bed given up at check-out. A change undone through the agent flags the request `undone`. Thumbs count only from
+known staff of the hostel; 👎 is the "wrong" button. `resolved_at` is set when the agent finishes a request and
+when its card is decided. Request numbers start again at each bot start; the earlier database is kept in
+`logs/history/`. For reports, one request is: a question with its answers, or a message with its run after an
+outage (counted from when it was sent).
 
 | Outcome | Meaning |
 |---|---|

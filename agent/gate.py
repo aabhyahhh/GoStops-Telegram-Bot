@@ -793,7 +793,7 @@ def _hand_over(agent, request, kind, booking, now: datetime, why: str, line: str
     asked = SimpleNamespace(received_at=now, text=request["raw_text"])
     card_id = agent._escalate(request["id"], asked, kind, {"booking_id": booking}, "P2",
                               snapshot=snapshot_of(why, None, None))  # fmt: skip
-    db.update(agent.conn, "requests", request["id"], outcome="escalated")
+    db.update(agent.conn, "requests", request["id"], outcome="escalated", resolved_at=None)  # it waits again
     return "\n".join([line, say(request["language"] or "english", "escalated")]), card_id
 
 
@@ -865,6 +865,8 @@ def decide_card(agent, card_id, staff_id, verb, now: datetime, reason: str = "")
     def decided(state):
         db.update(agent.conn, "approvals", card_id, state=state, decided_by=actor.staff_id,
                   decided_at=now.isoformat(), reason=reason or None)  # fmt: skip
+        if state != "stale":  # a stale card is replaced: the request still waits
+            db.update(agent.conn, "requests", request["id"], resolved_at=now.isoformat())
         core.log.info("card #%s %s by %s", card_id, state, actor.staff_id)
 
     if verb == "reject":

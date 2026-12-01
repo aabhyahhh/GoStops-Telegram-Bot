@@ -70,7 +70,8 @@ CREATE TABLE requests (
     reply TEXT, flags TEXT, turns INTEGER, latency_ms INTEGER, agent_version TEXT NOT NULL,
     human_override TEXT, feedback TEXT, error_label TEXT, resolved_at TEXT,
     pending TEXT,  -- a question waiting for its answer (agent/memory.py)
-    booking_id TEXT  -- the one booking this request turned out to be about
+    booking_id TEXT,  -- the one booking this request turned out to be about
+    lessons TEXT  -- the approved lessons the model was given for this message (agent/lessons.py)
 );
 CREATE TABLE tool_calls (
     id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id), name TEXT NOT NULL,
@@ -106,6 +107,7 @@ JSON_COLUMNS = {
     "snapshot",
     "source_case_ids",
     "pending",
+    "lessons",
 }
 
 # Bookings in these states hold no bed and accept no change.

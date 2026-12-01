@@ -7,7 +7,7 @@ import math
 import re
 import time
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import openai
@@ -327,6 +327,7 @@ OUTCOMES = {
     "ignore": "ignored",
     "confirm": "escalated",  # a card waiting for an approver's tap
 }
+FINISHED = ("resolved", "refused")  # outcomes with nothing left for anyone to do
 # A tool's refusal code, where the cause it points to has another name.
 FAILURE_CAUSES = {"payment_failed": "failed", "payment_processing": "processing"}
 
@@ -608,6 +609,10 @@ class Agent:
         latency = int((time.monotonic() - started) * 1000)
         db.update(self.conn, "requests", request_id, decision=reply.decision, outcome=outcome,
                   reply=reply.text, latency_ms=latency)  # fmt: skip
+        if outcome in FINISHED:  # when it was finished, for "time to resolution"
+            asked = self.conn.execute("SELECT ts FROM requests WHERE id = ?", (request_id,)).fetchone()["ts"]
+            finished = datetime.fromisoformat(asked) + timedelta(milliseconds=latency)
+            db.update(self.conn, "requests", request_id, resolved_at=finished.isoformat())
         log.info("req #%s finished: decision=%s outcome=%s in %d ms", request_id, reply.decision, outcome,
                  latency)  # fmt: skip
         return reply
