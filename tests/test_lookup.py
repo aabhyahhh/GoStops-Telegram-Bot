@@ -9,7 +9,7 @@ from agent import core, policy
 from eval import run
 from tests.test_approvals import states
 from tests.test_gate import cards, dev_text, untouched
-from tests.test_pipeline import request, understood
+from tests.test_pipeline import charge, request, understood
 from tests.test_v1 import desk
 
 
@@ -187,3 +187,58 @@ def test_other_changes_are_left_to_the_rules_and_the_model():
 def test_without_the_part_the_locker_is_reset_as_in_v1():
     built = desk(resetting(), version="v2", without=("lookup",))
     assert built.say(dev_text("B6")).claims_done
+
+
+# --- a minus amount is a credit, whatever the model made of the sign (D-R26) ------------------------------
+
+
+def charging(amount, text, **settings):
+    built = desk(understood(charge(amount=amount, reason="towel")), **settings)
+    return built.say(text), built
+
+
+@pytest.mark.parametrize("amount, text", [
+    (200, "GS11500 me -200 ka towel charge daal do"),
+    (200, "add -200 towel charge to GS11500"),
+    (200, "add Rs -200 towel to GS11500"),
+    (200, "GS11500 pe -₹200 towel"),
+    (200, "GS11500 pe -rs.200 towel"),
+    (200, "GS11500 pe −200 towel"),  # the typed minus sign, not a hyphen
+    (200, "GS11500 पर -२०० का तौलिया चार्ज"),
+    (200, "towel charge (-200) on GS11500"),
+    (1000, "GS11500 pe -1,000 towel"),
+])  # fmt: skip
+def test_a_minus_amount_goes_to_a_person_even_if_the_model_drops_the_sign(amount, text):
+    reply, built = charging(amount, text, version="v2")
+    assert (reply.decision, reply.tier) == ("escalate", "T3") and untouched(built) and cards(built)
+    assert cards(built)[-1]["args"]["amount"] == -amount  # the card says what was written
+
+
+@pytest.mark.parametrize("text", [
+    "GS11500 pe 200 towel charge",
+    "GS11500-200 ka towel charge",  # a hyphen between two things
+    "towel charge - 200 on GS11500",  # a dash with a space is only punctuation
+    "GS11500 pe 200 towel, ref 12-200",
+])  # fmt: skip
+def test_a_dash_that_is_not_a_minus_sign_changes_nothing(text):
+    reply, built = charging(200, text, version="v2")
+    assert reply.claims_done and built.charges() == [300, 200]
+
+
+def test_only_the_amount_that_is_written_with_the_minus_is_a_credit():
+    reply, built = charging(200, "pehle -2000 galat tha, GS11500 pe 200 towel", version="v2")
+    assert reply.claims_done
+
+
+def test_a_minus_amount_given_as_the_answer_to_how_much_is_a_credit_too():
+    unpriced = request("add_charge", "ask", asked="amount", booking_id="GS11500", reason="towel")
+    built = desk(understood(unpriced), version="v2")
+    assert built.say("GS11500 pe towel charge").asked == "amount"
+    reply = built.say("-200")
+    assert (reply.decision, reply.tier) == ("escalate", "T3") and untouched(built)
+
+
+@pytest.mark.parametrize("version, without", [("v1", ()), ("v2", ("lookup",))])
+def test_without_the_part_the_models_sign_is_trusted_as_before(version, without):
+    reply, built = charging(200, "GS11500 me -200 ka towel charge daal do", version=version, without=without)
+    assert reply.claims_done  # the fault D-R26 records

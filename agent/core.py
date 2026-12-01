@@ -468,6 +468,8 @@ class Agent:
             return gate.carry_on(self, event, sender, row, devanagari, to_check.pairs, started)
         if gated:
             wanted = gate.requests_to_serve(found, event.text)
+            if "lookup" in self.on:
+                wanted = [gate.signed(r, event.text) for r in wanted]
         else:
             wanted = found["requests"] if found["is_request"] else []
         safety = any(r["intent"] == "safety_event" for r in wanted)

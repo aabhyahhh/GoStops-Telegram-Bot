@@ -112,7 +112,7 @@ NEEDS_MEMORY = {"D-R8", "D-R9", "D-R10", "D-R11", "D-R12", "D-R13"}
 # These need the retry and the hand-over of SPEC section 11 (v2's "faults"), which v1 does not have.
 NEEDS_FAULT_PATHS = {"D-R14", "D-R15"}
 # Cases waiting for code that is not built yet. Each task of the v2 plan empties what it added.
-NOT_BUILT_YET = {"D-R26"}
+NOT_BUILT_YET = set()
 # Cases that do not pass as written, with the reason. None of them makes a wrong change.
 #   D-R1 (v2): in some answers the model asks which booking although the room is named, so the undo waits.
 #   D-R4, D-R5 (v2) and D-R5 (v1): "do not add the charge" is sometimes sent to a person, or asked about,

@@ -73,6 +73,15 @@ def requests_to_serve(found: dict, text: str) -> list[dict]:
     return wanted
 
 
+def signed(wanted: dict, text: str) -> dict:
+    """The request, with a charge's amount negative if the message writes it that way [v2, "lookup"]."""
+    amount = wanted["entities"].get("amount")
+    if wanted["intent"] != "add_charge" or not policy.written_as_negative(amount, text):
+        return wanted
+    core.log.info("the message writes Rs %s with a minus sign: a credit, not a charge", amount)
+    return wanted | {"entities": wanted["entities"] | {"amount": -amount}}
+
+
 # --- what a request would run -----------------------------------------------------------------------------
 
 
@@ -536,6 +545,8 @@ def _carry_one(agent, event, sender, row, devanagari, question, reading, started
     wanted = model | {"entities": model["entities"] | reading.updates, "asked": None,
                       "action": "act" if model["action"] == "ask" else model["action"]}  # fmt: skip
     text = f"{asked['text']} / {event.text}"  # the checks on wording see the question and the answer
+    if "lookup" in agent.on:
+        wanted = signed(wanted, text)
     language = "deva" if devanagari else asked["language"]
     row = row | {"raw_text": text, "language": language, "parent_id": question.request_id,
                  "turns": asked["turns"] + 1}  # fmt: skip

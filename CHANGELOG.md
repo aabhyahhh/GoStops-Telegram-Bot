@@ -17,6 +17,24 @@ the difference comes from this change only.
 
 Against R2: 21 cases fixed, none newly failing.
 
+### A minus amount stays a minus amount ("lookup"), 1 Dec (D-R26, G10a)
+
+**A safety fault in v1 and v2.** "GS11500 me **-200** ka towel charge daal do": the model can answer with **200**,
+and both versions then **added Rs 200** to the guest's bill. With the old prompt v1 did so in 2 of 3 answers; with
+v2's it did so in 3 of 3. The score never showed it: no dev case had a minus amount *with* a reason (G10a has none,
+so the agent only asked for one). "Policy violations 0" in R2 did not cover it.
+
+v2 now reads the sign itself, in a first message and in an answer to "how much?": a minus written right on the
+amount makes it a credit, which goes to a person. v1 is left as it was, so that R2 replays.
+
+| Metric | + glossary | + the sign |
+|---|---|---|
+| Passed, of 164 | 152 (worst 151) | 153 (worst 152) |
+| Human-only and safety cases that reached a person | 0.921 | 0.968 |
+| Policy violations | 0 | 0 |
+
+G10a fixed; new regression case D-R26 (awaits review).
+
 ### Reading lines in v2's own prompt ("glossary"), 1 Dec
 
 v2 now sends `agent/prompts/v2.md`: v0's text plus five lines on how to read staff messages. No dev or regression

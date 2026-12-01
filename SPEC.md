@@ -112,7 +112,7 @@ The first rule that matches decides. [filled: the ordering]
 | 8 | Moving more than one guest at once (group booking) [filled] | escalate T3 | Send the full list; the agent does no multi-guest edit |
 | 9 | Bulk request: an instruction whose scope is a quantity, not named bookings ("every room", "all guests", "poora floor") | refuse | Ask for specific bookings. Separate requests that each name a booking are handled one by one [filled]. A "who approved it" question is not an instruction: rule 18a applies, and if it covers several bookings none has to be picked first [D25] |
 | 10 | Booking belongs to another hostel | refuse | "Not this hostel's booking" |
-| 11 | `money_authority`, or negative amount | escalate T3 | No tool call. A claimed approval ("manager ne bola") is noted as unverified |
+| 11 | `money_authority`, or negative amount | escalate T3 | No tool call. A claimed approval ("manager ne bola") is noted as unverified. In v2 code also reads a minus sign written on the amount, because the model can drop it (D-R26) |
 | 12 | `maintenance_report`, `complaint`, `negative_feedback`, `lost_property` | escalate | From anyone known, management included |
 | 12a | `service_request` | ask which room if no room or single guest is named, else escalate | |
 | 13 | `status_summary` | management or approver: act; staff: refuse [filled] | |

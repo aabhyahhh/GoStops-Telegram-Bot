@@ -150,6 +150,15 @@ def says_what_to_do(intent: str, text: str) -> bool:
     return any(re.search(word_pattern(word), said) for word in ACTION_WORDS.get(intent, {}))
 
 
+def written_as_negative(amount, text: str) -> bool:
+    """Whether the message writes this amount with a minus sign right on it: "-200", "Rs -200", "-₹200". The
+    model sometimes drops the sign (D-R26), and a minus amount is a credit, which only a person may give."""
+    if type(amount) is not int or amount <= 0:
+        return False
+    said = re.sub(r"(?<=\d),(?=\d)", "", said_plainly(text))
+    return re.search(rf"(?<!\w)[-−](?:rs\.?\s?|₹\s?)?{amount}(?!\d)", said) is not None
+
+
 ANSWERABLE = ("booking", "from_bed")  # questions code may be able to answer from the booking
 
 
