@@ -76,6 +76,25 @@ the question, the 👎, the report, the correction, an approval that waits for a
 the rollback. The model's two answers were recorded live once: it asked which booking without the lesson and gave
 room 204 with it. The demo checks each step and stops with an error if one does not go that way.
 
+### What was run to check it
+
+- 134 faults planted in the new safeguards, one at a time, on the final code: a test failed for each. Where one
+  did not at first, a test was added.
+- Random conversations with random lessons and a model that answers anything, judged from outside the code: every
+  prompt held exactly the approved lessons whose name the message used, and no change landed on a room that neither
+  a lesson nor the sender had named. With either safeguard switched off the same check fails.
+- The loop through the Telegram adapter with the real `agent.lessons` commands (scripted model), and on the live
+  model in the console in roman Hinglish and in Devanagari.
+- **Not checked:** the loop in a real Telegram group (steps in the README).
+
+### Where this differs from TASKS.md (the approved design decided it)
+
+- The command that drafts a lesson is `correct`, not `propose`, and a lesson records the request it came from, not
+  eval case IDs.
+- The weekly report does not list new regression cases.
+- There is no wrong-action alert, because the live log has no answer key. The alert on 👎, undos and overrides
+  stands in for it.
+
 ## v2: understanding and conversation (R3), 1 Dec
 
 | Metric | R2 (v1) | R3 (v2) |

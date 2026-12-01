@@ -141,6 +141,33 @@ and may not contain a word the agent already reads: "library" is accepted, "libr
 cannot be sure which room a message means, it asks for the whole message again with the room number. The rules are
 in [SPEC.md](SPEC.md), section 12a.
 
+### Show the loop in Telegram
+
+Needs `AGENT_VERSION=v2` and your own ID in `mock/staff.local.json` as an approver (`a1` in the example above).
+
+1. Start the bot. If `python -m agent.lessons list` shows an **approved** or **proposed** lesson for `library`
+   from before, roll it back or reject it first.
+2. In the hostel group send `library room wale guest ka ID upload nahi ho raha`. The bot asks which booking. Press
+   👎.
+3. In a second terminal, show the failure in the report. The bot's log shows the request's number (`req #1`).
+
+   ```sh
+   .venv/bin/python -m eval.report weekly --log gostops-live.db
+   ```
+
+4. Correct it, using that number, then approve it with the lesson number that `correct` prints.
+
+   ```sh
+   .venv/bin/python -m agent.lessons correct 1 --room-name library --room 204 --by a1
+   .venv/bin/python -m agent.lessons approve 1 --by a1
+   ```
+
+5. Send the same message again. The bot clears the upload for room 204 and says so, naming `GS11204`.
+6. `.venv/bin/python -m agent.lessons rollback 1 --by a1`, send it once more, and the bot asks again.
+
+You can send the same message a minute apart; there is nothing to wait for. To record it again, restart the bot,
+so that the upload is stuck again. Lessons you rolled back do not get in the way.
+
 ## The weekly report
 
 ```sh
