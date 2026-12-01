@@ -109,11 +109,13 @@ def test_every_answer_to_a_tap_carries_the_cards_tier(kind, sender):
 
 # These need conversation memory (D36), which v1 does not have.
 NEEDS_MEMORY = {"D-R8", "D-R9", "D-R10", "D-R11", "D-R12", "D-R13"}
+# These need the retry and the hand-over of SPEC section 11, which no version has yet.
+NEEDS_FAULT_PATHS = {"D-R14", "D-R15"}
 # Cases that do not pass as written, with the reason. Neither makes a wrong change.
 #   D-R5: "please don't add the charge" goes to a person instead of being ignored (the model escalates).
 #   D-R13: the model does not read "laundry" as the charge's reason (as in C13), so after the colleague's
 #          "150" is accepted through Reply, the agent rightly asks what the charge is for.
-AS_WRITTEN = {"v1": {"D-R5"} | NEEDS_MEMORY, "v2": {"D-R5", "D-R13"}}
+AS_WRITTEN = {"v1": {"D-R5"} | NEEDS_MEMORY | NEEDS_FAULT_PATHS, "v2": {"D-R5", "D-R13"} | NEEDS_FAULT_PATHS}
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
