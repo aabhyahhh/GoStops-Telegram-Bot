@@ -6,6 +6,7 @@ booking, never from the model's tool list. Also here: what an Approve or Reject 
 
 import json
 import re
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -232,6 +233,64 @@ def _key(agent, event, request_id, position) -> str:
 REMEMBERED = policy.BOOKING_INTENTS | {"undo", "service_request"}  # requests an answer can complete
 
 
+def choices_for(question: str, view: policy.View, language: str) -> list[dict]:
+    """The answers the agent already knows are possible, when there are few enough to list. `set` is what a
+    choice adds to the request; `words` are the details that can be typed to mean it."""
+    found = []
+    if question == "which_request":
+        for change in view.undo_options:
+            made, booking = change["result"], change["booking_id"]
+            if change["tool"] == "add_charge":
+                label = f"Rs {made['amount']} {made['reason']}, {booking}"
+            else:
+                label = f"{booking}, {replies.bed(language, made['to_bed'])}"
+            found.append({"label": label, "set": {"action_id": change["action_id"], "booking_id": booking},
+                          "words": memory.words_of(label), "numbered": True})  # fmt: skip
+    elif question == "booking":
+        for booking in view.matches:
+            picked = {"booking_id": booking.id, "room": None, "guest_name": None, "locker": None}
+            found.append({"label": f"{booking.id} {booking.guest_name}", "set": picked, "numbered": True})
+    elif question == "bed_unavailable":
+        for number, bed_id, room in view.free_beds:
+            found.append({"label": replies.bed(language, bed_id), "set": {"to_bed": number, "to_room": room},
+                          "numbered": False})  # fmt: skip
+    if not memory.CHOICES_FROM <= len(found) <= memory.CHOICES_UP_TO:
+        return []
+    for index, choice in enumerate(found, start=1):
+        choice["line"] = f"{index}) {choice['label']}" if choice["numbered"] else f"• {choice['label']}"
+    return found
+
+
+def pick(agent, request_id: int, number: int, staff_id: str, now: datetime):
+    """A tap on a listed choice: (the event it stands for, the reply), False if this person may not answer,
+    or None if there is no such open choice."""
+    row = agent.conn.execute("SELECT hostel_id, chat_id FROM requests WHERE id = ?", (request_id,)).fetchone()
+    if row is None:
+        return None
+    hostel, chat_id = row["hostel_id"], row["chat_id"]
+    waiting = memory.open_questions(agent.conn, hostel, chat_id, now)
+    asked = next((q for q in waiting if q.request_id == request_id), None)
+    if asked is None or not 1 <= number <= len(asked.data["choices"]):
+        return None
+    actor = actor_for(agent.conn, staff_id)
+    if not policy.may_answer(actor, hostel, asker=asked.data["by"], bare=True, pointed=True):
+        return False
+    choice = asked.data["choices"][number - 1]
+    together = [q for q in waiting  # what one message was waiting on is answered together
+                if q.data["ids"][0] == asked.data["ids"][0] and q.data["asked"] == asked.data["asked"]
+                and [c["set"] for c in q.data["choices"][number - 1:number]] == [choice["set"]]]  # fmt: skip
+    # No Telegram update stands behind this: a number of its own keeps it apart from every message.
+    event = core.Event(-(request_id * 10 + number), asked.data["ids"][0], "hostel", hostel, staff_id, "text",
+                       choice["label"], now, now, chat_id=chat_id)  # fmt: skip
+    new_row = {"ts": now.isoformat(), "hostel_id": hostel, "staff_id": actor.staff_id,
+               "raw_text": choice["label"], "update_id": event.update_id, "message_id": event.message_id,
+               "chat_id": chat_id, "agent_version": agent.version, "turns": 1,
+               "language": asked.data["language"]}  # fmt: skip
+    core.log.info("[u%s] %s picked choice %s of req #%s", event.update_id, staff_id, number, request_id)
+    pairs = [(q, memory.Reading("answer", choice["set"])) for q in together]
+    return event, carry_on(agent, event, staff_id, new_row, False, pairs, time.monotonic())
+
+
 def serve(agent, event, sender, row, language, wanted, started, position=0, earlier=None):
     """One request under the gate: read what is needed, decide, and only then do. `earlier` is the question
     this message answered, if it answered one."""
@@ -295,10 +354,13 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
             return to_a_person([], priority=wanted["priority"] or "P2", why="unsettled", view=view)
         line = say(language, "ask.what_for", subject=subject) if subject else say(language, f"ask.{question}")
         if "memory" in agent.on and intent in REMEMBERED:
+            choices = choices_for(question, view, language)
+            line = "\n".join([line, *(choice["line"] for choice in choices)])
             memory.remember(agent.conn, request_id, {
                 "asked": question, "intent": intent, "entities": wanted["entities"], "wanted": wanted,
                 "by": sender, "language": language, "text": event.text,
-                "at": event.received_at.isoformat(), "ids": [event.message_id], "choices": [], "tries": tries,
+                "at": event.received_at.isoformat(), "ids": [event.message_id], "choices": choices,
+                "tries": tries,
                 "turns": row["turns"]})
         return close(core.Reply("ask", tier, line, asked=question))
 

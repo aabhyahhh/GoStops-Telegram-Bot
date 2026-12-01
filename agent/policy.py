@@ -224,6 +224,8 @@ class View:
     undo_target: UndoTarget | None = None
     undo_unclear: bool = False  # they named something that is not exactly one booking
     undo_choices: int = 0  # how many of their own changes could still be undone, within what they named
+    undo_options: tuple = ()  # those changes, to list them: dicts of action_id, booking_id, tool and result
+    free_beds: tuple = ()  # when the target bed cannot be had: (number, bed ID, room) of those that can
     auto_total_today: int = 0
     charges_today: tuple = ()  # this booking's charges (tools.Charge) made in the current hostel day
     booking_changes_last_hour: int = 0

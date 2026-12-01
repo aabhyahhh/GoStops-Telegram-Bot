@@ -82,8 +82,8 @@ def _age(moment: str, now: datetime) -> float:
     return (now - datetime.fromisoformat(moment)).total_seconds() / 60
 
 
-def _undo_target(conn, hostel, staff_id, booking_id, now) -> policy.UndoTarget | None:
-    found = tools.find_undo_target(conn, hostel, staff_id, booking_id=booking_id)
+def _undo_target(conn, hostel, staff_id, booking_id, now, action_id=None) -> policy.UndoTarget | None:
+    found = tools.find_undo_target(conn, hostel, staff_id, booking_id=booking_id, action_id=action_id)
     if found is None:
         return None
     row = conn.execute("SELECT * FROM actions WHERE id = ?", (found.id,)).fetchone()
@@ -91,26 +91,42 @@ def _undo_target(conn, hostel, staff_id, booking_id, now) -> policy.UndoTarget |
                              row["undo"] is not None, row["id"])  # fmt: skip
 
 
-def _undo_choices(conn, hostel, staff_id, booking_id, now) -> int:
-    """How many of this person's changes could be undone right now (SPEC sections 3 and 7)."""
+def _undo_options(conn, hostel, staff_id, booking_id, now) -> tuple:
+    """This person's changes that could be undone right now, oldest first (SPEC sections 3 and 7)."""
     rows = conn.execute(
-        "SELECT a.created_at, a.booking_id FROM actions a JOIN bookings b ON b.id = a.booking_id "
+        "SELECT a.* FROM actions a JOIN bookings b ON b.id = a.booking_id "
         "WHERE b.hostel_id = ? AND a.staff_id IS ? AND a.auto = 1 AND a.undo IS NOT NULL "
-        "AND a.undone_at IS NULL AND a.tool != 'undo_last_action'", (hostel, staff_id))  # fmt: skip
-    return sum(
-        _age(row["created_at"], now) <= policy.UNDO_MINUTES and booking_id in (None, row["booking_id"])
+        "AND a.undone_at IS NULL AND a.tool != 'undo_last_action' ORDER BY a.id",
+        (hostel, staff_id))  # fmt: skip
+    return tuple(
+        {"action_id": row["id"], "booking_id": row["booking_id"], "tool": row["tool"],
+         "result": db.decode(row)["result"]}
         for row in rows
-    )
+        if _age(row["created_at"], now) <= policy.UNDO_MINUTES and booking_id in (None, row["booking_id"])
+    )  # fmt: skip
 
 
 def _undo_facts(conn, hostel, staff_id, entities, matches, foreign, now) -> dict:
     """Which change an undo means. If they named a booking, room, guest or locker, only that one counts."""
+    if entities.get("action_id"):  # picked from a list: that one, and the rules still judge who may undo it
+        return {"undo_target": _undo_target(conn, hostel, staff_id, None, now, entities["action_id"])}
     named = any(entities.get(k) is not None for k in ("booking_id", "room", "guest_name", "locker"))
     if named and len(matches) != 1:
         return {"undo_unclear": not foreign}
     booking_id = matches[0].id if named else None
+    options = _undo_options(conn, hostel, staff_id, booking_id, now)
     return {"undo_target": _undo_target(conn, hostel, staff_id, booking_id, now),
-            "undo_choices": _undo_choices(conn, hostel, staff_id, booking_id, now)}  # fmt: skip
+            "undo_choices": len(options), "undo_options": options}  # fmt: skip
+
+
+def _free_beds(conn, hostel, room, lower_only) -> tuple:
+    marks = ", ".join("?" * len(db.CLOSED_STATUSES))
+    rows = conn.execute(
+        "SELECT d.id, d.number, d.is_lower FROM beds d JOIN rooms r ON r.id = d.room_id "
+        "WHERE r.hostel_id = ? AND r.number = ? AND d.id NOT IN (SELECT bb.bed_id FROM booking_beds bb "
+        f"JOIN bookings b ON b.id = bb.booking_id WHERE b.status NOT IN ({marks})) ORDER BY d.number",
+        (hostel, room, *db.CLOSED_STATUSES))  # fmt: skip
+    return tuple((r["number"], r["id"], room) for r in rows if r["is_lower"] or not lower_only)
 
 
 def gather(conn, read, *, intent, entities, staff_id, group_hostel, text, now) -> policy.View:
@@ -133,7 +149,11 @@ def gather(conn, read, *, intent, entities, staff_id, group_hostel, text, now) -
         (now - datetime.fromisoformat(moment)).total_seconds() < 3600 for moment in made
     )
     if intent == "bed_move":
-        seen["target_bed"] = _target_bed(conn, group_hostel, booking, entities)
+        target = seen["target_bed"] = _target_bed(conn, group_hostel, booking, entities)
+        lower = bool(entities.get("wants_lower"))
+        if target and not (target.exists and target.free and (target.is_lower or not lower)):
+            room = _destination(booking, entities)[0]
+            seen["free_beds"] = _free_beds(conn, group_hostel, room, lower)
     if intent == "payment_stuck":
         seen["payment"] = read("get_payment_status", group_hostel, booking.id)
     if intent in ("checkin_diagnose", "early_checkin_approve"):

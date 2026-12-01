@@ -20,7 +20,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter
 from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filters
 
-from agent import buttons, core, db, logs
+from agent import buttons, core, db, logs, memory
 from agent.replies import say
 from mock import faults, seed
 
@@ -52,7 +52,7 @@ def telegram_sender(telegram_bot):
         keyboard = [
             [InlineKeyboardButton(label, callback_data=data) for label, data in row] for row in buttons
         ]
-        await telegram_bot.send_message(
+        message = await telegram_bot.send_message(
             chat_id=chat_id,
             text=to_html(text),
             parse_mode=ParseMode.HTML,
@@ -61,6 +61,7 @@ def telegram_sender(telegram_bot):
             if reply_to
             else None,
         )
+        return getattr(message, "message_id", None)
 
     return send
 
@@ -149,6 +150,7 @@ class Adapter:
             sent_at=(message.edit_date or message.date).astimezone(core.IST),
             received_at=self.now(),
             chat_id=message.chat.id,
+            reply_to=message.reply_to_message.message_id if message.reply_to_message else None,
         )
 
     async def on_message(self, update: Update, context=None) -> None:
@@ -161,18 +163,26 @@ class Adapter:
         self.seen.add(event.update_id)
         try:
             reply = self.agent.handle(event)
-            if reply is None:  # handled before: nothing to say
-                return
-            after = buttons.follow_up(self.conn, event)
         except Exception:  # whatever broke, the person who asked must not be left in silence
             log.exception("could not handle update %s", event.update_id)
             await self._deliver(event.chat_id, say("english", "error"), reply_to=event.message_id)
             return
+        if reply is not None:  # None: handled before, nothing to say
+            await self._respond(event, reply)
+
+    async def _respond(self, event: core.Event, reply: core.Reply) -> None:
+        """The reply in the thread with its buttons, and any new cards in the ops group."""
+        after = buttons.follow_up(self.conn, event)
         if reply.decision != "ignore" and reply.text:
-            rows = [[("Undo", f"undo:{after.undo_action}")]] if after.undo_action else []
+            rows = [[(label, data)] for data, label in after.choices]
+            if after.undo_action:
+                rows.append([("Undo", f"undo:{after.undo_action}")])
             rows.append([("👍", f"up:{after.request_id}"), ("👎", f"down:{after.request_id}")])
-            await self._deliver(event.chat_id, reply.text, reply_to=event.message_id, rows=rows,
-                                request_id=after.request_id)  # fmt: skip
+            sent = await self._deliver(event.chat_id, reply.text, reply_to=event.message_id, rows=rows,
+                                       request_id=after.request_id)  # fmt: skip
+            if type(sent) is int:  # so that a Telegram Reply to this message finds its question
+                for request_id in after.asked:
+                    memory.sent(self.conn, request_id, sent)
         for card_id, text in after.cards:
             await self._deliver(self.ops_chat, text, rows=_decision_buttons(card_id),
                                 request_id=after.request_id)  # fmt: skip
@@ -204,17 +214,20 @@ class Adapter:
             card_id, text = pressed.card
             await self._deliver(self.ops_chat, text, rows=_decision_buttons(card_id),
                                 request_id=pressed.request)  # fmt: skip
+        if pressed.answer:
+            await self._respond(*pressed.answer)
 
-    async def _deliver(self, chat_id, text, *, reply_to=None, rows=(), request_id=None) -> bool:
-        """Send, retrying network trouble. A message Telegram rejects is not retried."""
+    async def _deliver(self, chat_id, text, *, reply_to=None, rows=(), request_id=None):
+        """Send, retrying network trouble. A message Telegram rejects is not retried. Returns the sent
+        message's ID (True if the sender gives none), or False if it was not delivered."""
         where = "ops group" if chat_id == self.ops_chat else self._place(chat_id)
         text = buttons.shorten(text, LONGEST_MESSAGE)
         rows = [[(label, f"{data}@{self.session}") for label, data in row] for row in rows]
         for attempt in range(SEND_ATTEMPTS):
             try:
-                await self.send(chat_id, text, reply_to=reply_to, buttons=rows)
+                sent = await self.send(chat_id, text, reply_to=reply_to, buttons=rows)
                 log.info("sent to %s (request #%s)", where, request_id or "-")
-                return True
+                return True if sent is None else sent
             except BadRequest as error:  # a subclass of NetworkError, so it has to come first
                 log.error("Telegram rejected a message: %s", error)
                 break

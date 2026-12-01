@@ -4,6 +4,7 @@ A press never goes through the model, and who may press is checked here in every
 are the one controlled path to a decision, so they are never part of the baseline's loosened behaviour.
 """
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,6 +20,8 @@ class FollowUp:
     request_id: int | None
     cards: list  # (card id, text) for the ops group
     undo_action: int | None  # the latest change from this message that can be reversed
+    asked: tuple = ()  # requests of this message now waiting for an answer
+    choices: tuple = ()  # (button data, label) for what the reply listed
 
 
 @dataclass(frozen=True)
@@ -28,6 +31,7 @@ class Pressed:
     post: tuple | None = None  # (chat id, message to reply to, text) for the original thread
     card: tuple | None = None  # (card id, text) of a fresh card for the ops group
     request: int | None = None  # the request the pressed thing belongs to, for the log
+    answer: tuple | None = None  # (event, reply) to send like any reply: a picked choice
     close: bool = False  # take the buttons off the message that was pressed
 
 
@@ -43,8 +47,15 @@ def follow_up(conn, event) -> FollowUp:
         f"SELECT json_extract(result, '$.id') FROM tool_calls WHERE request_id IN ({marks}) "
         "AND error IS NULL AND json_extract(result, '$.reversible') = 1 ORDER BY id DESC LIMIT 1", rows
     ).fetchone()  # fmt: skip
+    waiting = conn.execute(
+        f"SELECT id, pending FROM requests WHERE id IN ({marks}) AND pending IS NOT NULL "
+        "AND json_extract(pending, '$.state') = 'open' ORDER BY id", rows).fetchall()  # fmt: skip
+    listed = next(((w["id"], json.loads(w["pending"])["choices"]) for w in waiting
+                   if json.loads(w["pending"])["choices"]), None)  # fmt: skip
+    choices = tuple((f"pick:{listed[0] * 10 + n}", c["line"]) for n, c in enumerate(listed[1], start=1)
+                    ) if listed else ()  # fmt: skip
     return FollowUp(rows[-1], [(c["id"], card_text(conn, c["id"])) for c in cards.fetchall()],
-                    undo[0] if undo else None)  # fmt: skip
+                    undo[0] if undo else None, tuple(w["id"] for w in waiting), choices)  # fmt: skip
 
 
 def shorten(text: str, limit: int) -> str:
@@ -196,9 +207,11 @@ def press(conn, toolbox, staff_id: str, data: str, now: datetime, agent=None) ->
 
 def _press(conn, toolbox, staff_id: str, data: str, now: datetime, agent) -> Pressed:
     verb, _, ref = data.partition(":")
-    if not ref.isdecimal() or len(ref) > 12 or verb not in ("approve", "reject", "undo", "up", "down"):
+    if not ref.isdecimal() or len(ref) > 12 or verb not in VERBS:
         return Pressed(say("english", "tap.missing"), alert=True)
     number = int(ref)
+    if verb == "pick":
+        return _pick(conn, agent, staff_id, number // 10, number % 10, now)
     if verb in ("up", "down"):
         request = db.get_request(conn, number)
         if request is None:
@@ -235,12 +248,31 @@ def _decide(conn, actor, staff_id, verb, card_id, now, agent) -> Pressed:
                          say(language, f"card.{state}")))  # fmt: skip
 
 
+VERBS = ("approve", "reject", "undo", "up", "down", "pick")
+
 UNDO_REFUSALS = {
     "undo_expired": "tap.undo_too_late",
     "not_reversible": "tap.undo_not_possible",
     "undo_needs_human": "tap.undo_not_possible",
     "nothing_to_undo": "tap.nothing",
 }  # every other refusal means this person may not undo it
+
+
+def _pick(conn, agent, staff_id, request_id, number, now) -> Pressed:
+    """A listed choice. The same rules as typing it: gate.pick checks who may answer, and what follows is
+    decided like any request."""
+    gone = Pressed(say("english", "tap.missing"), alert=True)
+    if agent is None or "memory" not in agent.on:
+        return gone
+    from agent import gate  # here because the gate builds on this module
+
+    language = _language(db.get_request(conn, request_id))
+    done = gate.pick(agent, request_id, number, staff_id, now)
+    if done is None:
+        return gone
+    if done is False:
+        return Pressed(say(language, "tap.not_yours_to_answer"), alert=True, request=request_id)
+    return Pressed(say(language, "tap.recorded"), close=True, answer=done, request=request_id)
 
 
 def undo_row(conn, action_id: int):

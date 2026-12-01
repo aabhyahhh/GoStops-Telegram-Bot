@@ -41,6 +41,7 @@ THINGS_IN_AN_ANSWER = {
     "to_bed": ("pointing", "bed", "number"), "from_bed": ("pointing", "bed", "number"),
     "bed_unavailable": ("pointing", "bed", "number"), "locker": ("pointing", "locker", "number"),
     "reason": ("pointing",),
+    "which_request": ("pointing", "room", "bed", "locker", "number", "whose"),
     "unclear": EVERY_THING,  # the answer is an action: it may say what the action is on
 }  # fmt: skip
 BOOKING_ID = re.compile(r"gs\d{5}")
@@ -48,6 +49,7 @@ CURRENCY = {"rs", "rupees", "रुपये"}  # what may stand beside a number
 NUMBER_FOR = {"to_bed": "to_bed", "bed_unavailable": "to_bed", "from_bed": "from_bed", "locker": "locker",
               "amount": "amount"}  # fmt: skip
 LONGEST_REASON = 3  # words, besides filler
+CHOICES_FROM, CHOICES_UP_TO = 2, 4  # fewer or more than this are not listed
 ASKED_AGAIN = 1  # how often the same question is repeated before a person takes it
 
 
@@ -85,6 +87,13 @@ def open_questions(conn, hostel: str, chat_id, now: datetime) -> list[Question]:
     found = [Question(row["id"], json.loads(row["pending"])) for row in rows]
     return [q for q in found if
             (now - datetime.fromisoformat(q.data["at"])).total_seconds() <= policy.QUESTION_MINUTES * 60]
+
+
+def sent(conn, request_id: int, message_id: int) -> None:
+    """The agent's message that carried the question: a Telegram Reply to it points at this question."""
+    row = conn.execute("SELECT pending FROM requests WHERE id = ?", (request_id,)).fetchone()
+    data = json.loads(row["pending"])
+    db.update(conn, "requests", request_id, pending=data | {"ids": [*data["ids"], message_id]})
 
 
 def supersede(conn, hostel: str, chat_id, sender, intent: str, message_id, now: datetime) -> None:
@@ -131,6 +140,19 @@ def _booking(said: list[str], rest: list[str], is_guest) -> dict | None:
 
 def is_yes(text: str) -> bool:
     return _only(words_of(text), "yes")
+
+
+def _chosen(question: dict, said: list[str], rest: list[str], bare: bool) -> dict | None:
+    """What a listed choice sets, if the message is its number or a detail that fits exactly one."""
+    choices = question.get("choices") or []
+    if not choices or not choices[0]["numbered"]:
+        return None  # in a list of beds a number is the bed's own number, never its place in the list
+    if bare and len(rest) == 1 and rest[0].isdecimal() and 1 <= int(rest[0]) <= len(choices):
+        return choices[int(rest[0]) - 1]["set"]
+    if question["asked"] != "which_request" or not rest:
+        return None
+    fits = [choice for choice in choices if set(rest) <= set(choice["words"])]
+    return fits[0]["set"] if len(fits) == 1 else None
 
 
 def _one_number(rest: list[str]) -> int | None:
@@ -187,7 +209,9 @@ def read(question: dict, text: str, is_guest) -> Reading | None:
     bare = any(w.isdecimal() for w in said) and all(w.isdecimal() or w in CURRENCY for w in said)
     passing = _known("filler").union(*(_known(kind) for kind in THINGS_IN_AN_ANSWER.get(asked, ())))
     rest = [w for w in said if w not in CURRENCY and (bare or w not in passing)]
-    updates = None
+    updates = _chosen(question, said, rest, bare)
+    if updates is not None:
+        return Reading("answer", updates, bare)
     if asked == "booking":
         updates = _booking(said, rest, is_guest)
     elif asked in NUMBER_FOR and (number := _one_number(rest)) is not None:

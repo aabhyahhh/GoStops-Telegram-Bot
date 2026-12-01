@@ -25,7 +25,10 @@ class Telegram:
     async def send(self, chat_id, text, reply_to=None, buttons=()):
         if self.failures:
             raise self.failures.pop(0)
-        self.sent.append(SimpleNamespace(chat=chat_id, text=text, reply_to=reply_to, buttons=list(buttons)))
+        sent_id = 9000 + len(self.sent)  # as Telegram would number the message
+        self.sent.append(SimpleNamespace(chat=chat_id, text=text, reply_to=reply_to, buttons=list(buttons),
+                                         message_id=sent_id))  # fmt: skip
+        return sent_id
 
     async def sleep(self, seconds):
         self.slept.append(seconds)
