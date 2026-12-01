@@ -62,6 +62,13 @@ no wrong-action rate, because the live log has no answer key.
 Running it on a copy of a real bot log from before this phase found two faults the tests had not: it crashed on
 the columns older versions did not have, and it listed an undone charge under the tool `undo_last_action`.
 
+### Alerts
+
+`python -m eval.report alerts --log FILE...`, and the running bot checks every minute and posts each new alert once
+to `DEV_CHAT_ID`, if that is set. The policy check is the scorer's, written apart from the gate, run against the
+log's own bookings and staff. An alert that cannot be sent is tried again the next minute, and trouble while
+checking never stops the retry of saved messages.
+
 ## v2: understanding and conversation (R3), 1 Dec
 
 | Metric | R2 (v1) | R3 (v2) |

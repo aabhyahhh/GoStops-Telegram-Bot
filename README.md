@@ -147,6 +147,17 @@ One page on the last 7 days against the 7 before, the failures and what has been
 waiting for approval. `--out FILE` writes it to a file. It also marks, in each log, the changes that were undone or
 reversed since.
 
+### Alerts
+
+```sh
+.venv/bin/python -m eval.report alerts --log gostops-live.db
+```
+
+It prints what a developer should look at: a policy violation, too many changes gone wrong, an overdue card or a
+failing tool. To have the Telegram bot post each new one, set `DEV_CHAT_ID` in `.env` to a developer chat's ID (not
+the ops group) and add the bot to it. With it unset, nothing is posted. The rules are in [SPEC.md](SPEC.md),
+section 12a.
+
 ## Run the Telegram bot
 
 1. Create a bot with @BotFather. Turn **privacy mode off** (`/setprivacy`, then Disable) so it can read group

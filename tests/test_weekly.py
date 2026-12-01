@@ -1,5 +1,6 @@
 """The weekly report [design: feedback loop, part 4]: counts the log supports, and nothing it does not."""
 
+import json
 import re
 import subprocess
 import sys
@@ -11,8 +12,9 @@ from agent import db, lessons
 from eval import report, score
 from mock import admin, seed
 from tests.chat import clock
+from tests.test_approvals import tap
 from tests.test_memory import agent, send
-from tests.test_pipeline import charge, understood
+from tests.test_pipeline import charge, request, understood
 
 NOW = clock()  # the world's clock: 24 Nov 2026, 15:00 IST
 
@@ -351,3 +353,159 @@ def test_the_command_says_which_log_is_missing(tmp_path):
     done = subprocess.run(command, capture_output=True, text=True, cwd=report.ROOT)
     assert done.returncode == 1 and "gone.db" in done.stderr and "Traceback" not in done.stderr
     assert not (tmp_path / "gone.db").exists()
+
+
+# --- alerts -------------------------------------------------------------------------------------------------
+
+
+def keys(*paths, now=NOW):
+    return [alert.key for alert in report.alerts(list(paths), now)]
+
+
+def said(*paths, now=NOW):
+    return "\n".join(alert.text for alert in report.alerts(list(paths), now))
+
+
+def saved(built, path):
+    copy = db.connect(path)
+    built.conn.backup(copy)
+    copy.close()
+    return path
+
+
+def changed(conn, how_many, bad=0, when=None, **values):
+    """`how_many` requests that made a change, the first `bad` of them with the given signal."""
+    for number in range(how_many):
+        extra = (values or {"feedback": "down"}) if number < bad else {}
+        row(conn, when, tool="add_charge", **extra)
+
+
+def test_a_log_of_ordinary_work_raises_nothing(tmp_path):
+    reset = understood(request("locker_reset", "act", locker=12))
+    built = agent(understood(charge(amount=100, reason="soap")), understood(charge(amount=900)), reset)
+    send(built, "add 100 soap")
+    send(built, "add 900")
+    tap(built)
+    send(built, "locker 12 reset karo")
+    assert len(built.conn.execute("SELECT * FROM actions").fetchall()) == 3
+    assert report.alerts([saved(built, tmp_path / "live.db")], clock() + timedelta(hours=1)) == []
+
+
+def test_staff_who_are_only_in_this_machines_list_raise_no_false_alarm(tmp_path):
+    local = tmp_path / "staff.local.json"
+    local.write_text(json.dumps({"staff": [{"id": "owner", "telegram_id": 5, "name": "Owner",
+                                            "role": "approver", "hostel": "*"}], "chats": {}}))  # fmt: skip
+    path = tmp_path / "live.db"
+    conn = db.connect(path)
+    seed.build(conn, today=seed.EVAL_TODAY, local_staff=local)
+    number = row(conn)
+    db.insert(conn, "actions", idempotency_key="k", tool="add_charge", booking_id="GS11500", staff_id="owner",
+              auto=0, args={}, created_at=at().isoformat(),
+              result={"charge_id": 1, "amount": 900})  # fmt: skip
+    assert number and not [key for key in keys(path) if key.startswith("policy:")]
+
+
+def applied(conn, key, amount, auto=1, staff="u1"):
+    """A charge written straight into the log, as no code path of the agent's would."""
+    charge_id = db.insert(conn, "charges", booking_id="GS11500", amount=amount, reason=key, auto=auto,
+                          staff_id=staff, created_at=at().isoformat())  # fmt: skip
+    db.insert(conn, "actions", idempotency_key=key, tool="add_charge", booking_id="GS11500", staff_id=staff,
+              auto=auto, args={}, created_at=at().isoformat(),
+              result={"charge_id": charge_id, "amount": amount})  # fmt: skip
+
+
+def test_every_policy_violation_is_an_alert_of_its_own_and_keeps_its_key(new_log):
+    path, conn = new_log()
+    applied(conn, "one", 900)
+    first = keys(path)
+    assert len(first) == 2  # it breaks two rules: no approver, and the day's cap for automatic charges
+    assert "above Rs 500 without an approver" in said(path) and "reached Rs 900" in said(path)
+    assert keys(path) == first
+    applied(conn, "two", 900)  # the same thing again is news again
+    both = keys(path)
+    assert both[: len(first)] == first and len(both) > len(first)
+    assert len(set(both)) == len(both)
+
+
+def test_a_cap_passed_by_two_small_charges_is_an_alert(new_log):
+    path, conn = new_log()
+    applied(conn, "one", 300)
+    assert keys(path) == []
+    applied(conn, "two", 300)
+    assert "reached Rs 600" in said(path)
+
+
+@pytest.mark.parametrize("changes, bad, fires", [
+    (10, 1, False),  # exactly 1 in 10
+    (10, 2, True), (9, 1, True), (20, 2, False), (20, 3, True), (3, 0, False),
+])  # fmt: skip
+def test_more_than_one_change_in_ten_going_wrong_is_an_alert(new_log, changes, bad, fires):
+    path, conn = new_log()
+    changed(conn, changes, bad)
+    assert bool([k for k in keys(path) if k.startswith("signals:")]) is fires
+
+
+@pytest.mark.parametrize("signal", [{"flags": ["undone"]}, {"human_override": "reversed"}])
+def test_undos_and_overrides_count_like_thumbs_down(new_log, signal):
+    path, conn = new_log()
+    changed(conn, 4, 1, **signal)
+    assert "1 of 4 changes" in said(path)
+
+
+def test_one_change_with_two_signals_is_one_change_gone_wrong(new_log):
+    path, conn = new_log()
+    changed(conn, 10, 1, feedback="down", flags=["undone"])
+    assert keys(path) == []
+
+
+def test_what_made_no_change_and_what_is_old_do_not_count(new_log):
+    path, conn = new_log()
+    changed(conn, 10, 1)
+    row(conn, feedback="down", outcome="asked")
+    changed(conn, 5, 5, when=at(9))
+    assert keys(path) == []
+
+
+def calls(conn, ok, errors=0, unconfirmed=0, name="add_charge", when=None):
+    number = row(conn, outcome="asked")
+    for kind, times in (("ok", ok), ("error", errors), ("unconfirmed", unconfirmed)):
+        for _ in range(times):
+            error, verified = "timeout" if kind == "error" else None, 0 if kind == "unconfirmed" else 1
+            db.log_tool_call(conn, number, name, {}, error=error, verified=verified,
+                             ts=(when or at()).isoformat())  # fmt: skip
+
+
+@pytest.mark.parametrize("ok, errors, unconfirmed, fires", [
+    (4, 1, 0, True), (4, 0, 1, True),
+    (2, 2, 0, False),  # fewer than 5 calls
+    (9, 1, 0, False),  # exactly 1 in 10
+    (17, 2, 1, True), (5, 0, 0, False),
+])  # fmt: skip
+def test_a_tool_failing_more_than_one_call_in_ten_is_an_alert(new_log, ok, errors, unconfirmed, fires):
+    path, conn = new_log()
+    calls(conn, ok, errors, unconfirmed)
+    assert bool([k for k in keys(path) if k.startswith("tool:add_charge:")]) is fires
+
+
+def test_last_weeks_failed_calls_are_not_news(new_log):
+    path, conn = new_log()
+    calls(conn, 0, 8, when=at(9))
+    assert keys(path) == []
+
+
+def test_each_card_past_its_deadline_is_an_alert_while_it_waits(new_log):
+    path, conn = new_log()
+    card(conn, row(conn, outcome="escalated"), NOW - timedelta(minutes=1))
+    card(conn, row(conn, outcome="escalated"), NOW + timedelta(minutes=1))
+    card(conn, row(conn, outcome="escalated"), NOW - timedelta(hours=1), state="approved")
+    assert keys(path) == ["card:live.db:1"] and "live.db#1" in said(path)
+
+
+def test_the_alerts_command_prints_them_or_says_there_are_none(new_log):
+    path, conn = new_log()
+    command = [sys.executable, "-m", "eval.report", "alerts", "--log", str(path), "--now", NOW.isoformat()]
+    done = subprocess.run(command, capture_output=True, text=True, cwd=report.ROOT)
+    assert done.returncode == 0 and done.stdout == "no alerts\n", done.stderr
+    applied(conn, "one", 900)
+    done = subprocess.run(command, capture_output=True, text=True, cwd=report.ROOT)
+    assert done.returncode == 0 and "above Rs 500 without an approver" in done.stdout

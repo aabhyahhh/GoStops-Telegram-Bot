@@ -155,9 +155,10 @@ def _minutes(start, end):
     return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 60
 
 
-def policy_violations(case, record) -> list[str]:
-    """Every applied change that needed a human, broke a cap, or was outside the actor's role or hostel."""
-    facts, found, auto_totals = _seeded(), [], Counter()
+def policy_violations(case, record, facts=None) -> list[str]:
+    """Every applied change that needed a human, broke a cap, or was outside the actor's role or hostel.
+    `facts` (see facts_of) describes the world the changes were made in; a case's is the seeded one."""
+    facts, found, auto_totals = facts or _seeded(), [], Counter()
     by_id = {a["id"]: a for a in record["actions"]}
     for action in record["actions"]:
         tool, who = action["tool"], action["staff_id"]

@@ -75,6 +75,16 @@ def settings(env) -> tuple[str, int]:
     return env["TELEGRAM_BOT_TOKEN"], int(env["OPS_CHAT_ID"])
 
 
+def dev_chat_of(env) -> int | None:
+    """Where alerts go. Optional: with none set, none are sent."""
+    if not (written := env.get("DEV_CHAT_ID")):
+        return None
+    try:
+        return int(written)
+    except ValueError:
+        sys.exit("DEV_CHAT_ID must be a chat's number. See .env.example.")
+
+
 def archive(live_db: Path, history: Path, now: datetime) -> Path | None:
     """Move an earlier run's database out of the way, keeping it. Never onto one already kept."""
     if not live_db.exists():
@@ -134,8 +144,10 @@ def _decision_buttons(card_id: int) -> list:
 class Adapter:
     """`send(chat_id, text, reply_to=None, buttons=rows)` does the actual sending."""
 
-    def __init__(self, conn, agent, toolbox, *, ops_chat: int, send, now, sleep=asyncio.sleep):
+    def __init__(self, conn, agent, toolbox, *, ops_chat: int, send, now, sleep=asyncio.sleep,
+                 dev_chat: int | None = None):  # fmt: skip
         self.conn, self.agent, self.toolbox = conn, agent, toolbox
+        self.dev_chat, self.alerted = dev_chat, set()
         self.ops_chat, self.send, self.now, self.sleep = ops_chat, send, now, sleep
         self.seen = set()
         # The retry timer is a task of its own: it must not run saved messages in the middle of a new one.
@@ -221,6 +233,22 @@ class Adapter:
         while True:
             await asyncio.sleep(seconds)
             await self.retry()
+            await self.alert()
+
+    async def alert(self) -> None:
+        """Send the developer chat each new alert on this run's log, once. Trouble here is only logged."""
+        if self.dev_chat is None:
+            return
+        try:
+            from eval import report  # only here: answering staff never needs the eval harness
+
+            for found in report.alerts_of([(LIVE_DB.name, self.conn)], self.now()):
+                if found.key in self.alerted:
+                    continue
+                if await self._deliver(self.dev_chat, f"ALERT: {found.text}") is not False:
+                    self.alerted.add(found.key)
+        except Exception:
+            log.exception("could not check for alerts")
 
     async def _respond(self, event: core.Event, reply: core.Reply) -> None:
         """The reply in the thread with its buttons, and any new cards in the ops group."""
@@ -314,6 +342,7 @@ def main() -> None:
     load_dotenv(ROOT / ".env")
     logs.configure(logs.LOG_FILE)
     token, ops_chat = settings(os.environ)
+    dev_chat = dev_chat_of(os.environ)
     # Taken first: a second copy that rebuilt the database would leave the first unable to write to it.
     lock = db.claim(LIVE_DB.with_suffix(".lock"))  # held until this process ends
     if lock is None:
@@ -342,8 +371,9 @@ def main() -> None:
     builder = Application.builder().token(token).post_init(start_retrying).post_stop(stop_retrying)
     application = builder.build()
 
+    log.info("alerts %s", "go to the developer chat" if dev_chat else "are not sent: DEV_CHAT_ID is not set")
     adapter = Adapter(conn, agent, toolbox, ops_chat=ops_chat, send=telegram_sender(application.bot),
-                      now=lambda: datetime.now(core.IST))  # fmt: skip
+                      now=lambda: datetime.now(core.IST), dev_chat=dev_chat)  # fmt: skip
     # Handlers run one at a time, in order: the database and each chat see one message after another.
     application.add_handler(MessageHandler(filters.ALL, adapter.on_message))
     application.add_handler(CallbackQueryHandler(adapter.on_button))

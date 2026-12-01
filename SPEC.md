@@ -359,6 +359,13 @@ error label (only a person's; otherwise `unlabelled`) and tool, with the fix sta
 approved, or **fix did not work** when one of the group came 14 days or more after the approval. A recurrence joins
 its group only once a person has labelled it. It reports no wrong-action rate: the live log has no answer key.
 
+**Alerts** (`python -m eval.report alerts`; the bot posts each new one to the optional `DEV_CHAT_ID`, checked every
+minute): each policy violation, found by the scorer's own check on the log's bookings and staff; more than 1 in 10 of
+the last 7 days' changes with a 👎, an undo or an override (a change with two counts once; a 👎 on something that
+changed nothing does not count); each card past its deadline and still waiting; a tool that failed, or whose change
+could not be read back, in more than 1 of 10 calls, once it has 5 calls. The two rates are sent at most once a
+calendar week for each bot run.
+
 ## 13. Error taxonomy
 
 Each failed case gets exactly one label. (The label `T1` here means "tool bug"; it is unrelated to tier T1.)

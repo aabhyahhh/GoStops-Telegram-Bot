@@ -6,11 +6,14 @@ import json
 import statistics
 import sys
 from collections import Counter
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from agent import db, lessons, policy, signals, tools
-from eval import compare, run
+from eval import compare, run, score
 from mock import seed
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -262,22 +265,41 @@ REOPENED_MEANS = (
 )
 
 
-def _read(logs) -> tuple[list, list]:
-    """Every request in the logs, and every card as (its request, state, deadline). Each log is reconciled
-    first, and a log named twice is read once."""
+@contextmanager
+def _opened(logs):
+    """[(file name, connection)] for the logs. A log named twice is read once."""
+    found = [(path.name, db.connect(path)) for path in dict.fromkeys(Path(p).resolve() for p in logs)]
+    try:
+        yield found
+    finally:
+        for _, conn in found:
+            conn.close()
+
+
+class Card(NamedTuple):
+    request: object  # signals.Request
+    id: int
+    state: str
+    deadline: datetime
+
+
+def _read(opened) -> tuple[list, list]:
+    """Every request and every card in the opened logs. Each log is reconciled first."""
     requests, cards = [], []
-    for path in dict.fromkeys(Path(p).resolve() for p in logs):
-        conn = db.connect(path)
+    for name, conn in opened:
         signals.reconcile(conn)
-        found = signals.requests(conn, path.name)
+        found = signals.requests(conn, name)
         requests += found
         by_row = {number: request for request in found for number in request.rows}
-        for card in conn.execute("SELECT request_id, state, deadline FROM approvals ORDER BY id"):
+        for card in conn.execute("SELECT id, request_id, state, deadline FROM approvals ORDER BY id"):
             if card["request_id"] in by_row:
                 deadline = datetime.fromisoformat(card["deadline"])
-                cards.append((by_row[card["request_id"]], card["state"], deadline))
-        conn.close()
+                cards.append(Card(by_row[card["request_id"]], card["id"], card["state"], deadline))
     return requests, cards
+
+
+def _overdue(cards, now) -> list:
+    return [card for card in cards if card.state == "pending" and card.deadline < now]
 
 
 def _name(request) -> str:
@@ -309,7 +331,7 @@ def _minutes_to_resolution(requests, daytime: bool) -> str:
 
 def _week(requests, cards, reopened, now) -> dict:
     """The counts for one week's requests. With no request at all there is nothing to count."""
-    with_card = {_name(request) for request, _, _ in cards}
+    with_card = {_name(card.request) for card in cards}
     ours = {_name(r) for r in requests}
 
     def number(test):
@@ -326,9 +348,8 @@ def _week(requests, cards, reopened, now) -> dict:
         "Undone": number(lambda r: "undone" in r.flags),
         "Overridden": number(lambda r: r.override is not None),
         "Reopened": number(lambda r: _name(r) in reopened),
-        "Cards past their deadline, still waiting": str(sum(
-            1 for request, state, deadline in cards
-            if _name(request) in ours and state == "pending" and deadline < now)),
+        "Cards past their deadline, still waiting": str(
+            sum(_name(card.request) in ours for card in _overdue(cards, now))),
     }  # fmt: skip
     if not requests:
         counted = dict.fromkeys(counted, "n/a")
@@ -370,7 +391,8 @@ def _failure_table(requests, reopened, taught, week_start) -> list[str]:
 
 def weekly(logs, store, now: datetime) -> str:
     """One page on the week up to `now`. `store` is where lessons are kept; a report never creates it."""
-    requests, cards = _read(logs)
+    with _opened(logs) as opened:
+        requests, cards = _read(opened)
     requests = [r for r in requests if r.ts < now and r.outcome != "ignored"]
     taught = lessons.listed(lessons.open_store(store)) if store and Path(store).is_file() else []
     week_start = now - WEEK
@@ -383,8 +405,7 @@ def weekly(logs, store, now: datetime) -> str:
            "Logs: " + ", ".join(dict.fromkeys(Path(p).name for p in logs)), "",
            "| | This week | Last week |", "|---|---|---|"]  # fmt: skip
     out += [f"| {name} | {value} | {last[name]} |" for name, value in this.items()]
-    overdue = dict.fromkeys(_name(request) for request, state, deadline in cards
-                            if state == "pending" and deadline < now)  # fmt: skip
+    overdue = dict.fromkeys(_name(card.request) for card in _overdue(cards, now))
     out += ["", f"Waiting past the deadline now, however old: {', '.join(overdue) or 'none'}", "", NO_RATE]
     out += ["", REOPENED_MEANS]
     out += ["", "## Failures", "", *_failure_table(requests, reopened, taught, week_start)]
@@ -398,9 +419,71 @@ def weekly(logs, store, now: datetime) -> str:
     return "\n".join(out) + "\n"
 
 
-def _weekly_command(args) -> None:
+# --- alerts [design: feedback loop, part 4] ----------------------------------------------------------------
+
+GONE_WRONG_ABOVE = 10  # more than 1 change in 10 with a 👎, an undo or an override
+TOOL_FAILING_ABOVE = 10  # more than 1 call in 10 ...
+TOOL_CALLS_AT_LEAST = 5  # ... once there are this many to judge by
+
+
+@dataclass(frozen=True)
+class Alert:
+    key: str  # the same for the same problem, so that it is sent once
+    text: str
+
+
+def _policy_alerts(name, conn) -> list[Alert]:
+    """Every change in the log that the scorer's own policy check (written apart from the gate) rejects. Each
+    is named after the change that made it true, so a second one of the same kind is news again."""
+    actions = [db.decode(row) for row in conn.execute("SELECT * FROM actions ORDER BY id")]
+    facts, found, before = score.facts_of(conn), [], Counter()
+    for upto, action in enumerate(actions, start=1):
+        now = Counter(score.policy_violations({"expect": {}}, {"actions": actions[:upto]}, facts))
+        found += [Alert(f"policy:{name}:{action['id']}:{why}",
+                        f"Policy violation in {name}, change {action['id']}: {why}")
+                  for why in now - before]  # fmt: skip
+        before = now
+    return found
+
+
+def alerts_of(opened, now: datetime) -> list[Alert]:
+    """What a developer should look at now, over [(name, connection)] logs."""
+    requests, cards = _read(opened)
+    found = [alert for name, conn in opened for alert in _policy_alerts(name, conn)]
+    since, week = now - WEEK, "{}-W{:02}".format(*now.isocalendar()[:2])
+    changes = [r for r in requests if r.tool and since <= r.ts < now]
+    wrong = [r for r in changes if r.feedback == "down" or "undone" in r.flags or r.override]
+    if len(wrong) * GONE_WRONG_ABOVE > len(changes):
+        said = f"{len(wrong)} of {len(changes)} changes in the last 7 days drew a 👎, an undo or an override"
+        found.append(Alert(f"signals:{week}", f"{said}: {', '.join(map(_name, wrong))}"))
+    found += [Alert(f"card:{card.request.log}:{card.id}",
+                    f"Card {card.id} ({_name(card.request)}) is past its deadline and still waiting")
+              for card in _overdue(cards, now)]  # fmt: skip
+    calls, failed = Counter(), Counter()
+    for _, conn in opened:
+        for call in conn.execute("SELECT name, error, verified, ts FROM tool_calls ORDER BY id"):
+            if since <= datetime.fromisoformat(call["ts"]) < now:
+                calls[call["name"]] += 1
+                failed[call["name"]] += call["error"] is not None or call["verified"] == 0
+    found += [Alert(f"tool:{tool}:{week}",
+                    f"{tool} failed {failed[tool]} of {total} calls in the last 7 days")
+              for tool, total in sorted(calls.items())
+              if total >= TOOL_CALLS_AT_LEAST and failed[tool] * TOOL_FAILING_ABOVE > total]  # fmt: skip
+    return found
+
+
+def alerts(logs, now: datetime) -> list[Alert]:
+    with _opened(logs) as opened:
+        return alerts_of(opened, now)
+
+
+def _live_command(args) -> None:
     if missing := [str(path) for path in args.log if not path.is_file()]:
         sys.exit(f"no log at {', '.join(missing)}")
+    if args.what == "alerts":
+        found = alerts(args.log, args.now or datetime.now(policy.IST))
+        print("\n".join(alert.text for alert in found) or "no alerts")
+        return
     page = weekly(args.log, args.store, args.now or datetime.now(policy.IST))
     if args.out is None:
         print(page, end="")
@@ -415,14 +498,16 @@ def main():
     commands.add_parser("review").add_argument("categories", nargs="+", help="for example G H I")
     commands.add_parser("run", help="write failures.md for a run folder and refresh SUMMARY.md").add_argument(
         "directory", type=Path)  # fmt: skip
-    live = commands.add_parser("weekly", help="one page on the last week of the live log")
-    live.add_argument("--log", type=Path, nargs="+", required=True, help="one or more request logs")
-    live.add_argument("--store", type=Path, default=lessons.STORE, help="where lessons are kept")
-    live.add_argument("--out", type=Path, help="write the page here")
-    live.add_argument("--now", type=datetime.fromisoformat, help="report on the week up to this time")
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--log", type=Path, nargs="+", required=True, help="one or more request logs")
+    shared.add_argument("--now", type=datetime.fromisoformat, help="look at the week up to this time")
+    page = commands.add_parser("weekly", parents=[shared], help="one page on the last week of the live log")
+    page.add_argument("--store", type=Path, default=lessons.STORE, help="where lessons are kept")
+    page.add_argument("--out", type=Path, help="write the page here")
+    commands.add_parser("alerts", parents=[shared], help="what a developer should look at now")
     args = parser.parse_args()
-    if args.what == "weekly":
-        return _weekly_command(args)
+    if args.what in ("weekly", "alerts"):
+        return _live_command(args)
     cases = run.load_cases(run.CASES_DIR / "dev.jsonl")
     if args.what == "review":
         print(review_table([case for case in cases if case["category"] in args.categories]), end="")

@@ -9,6 +9,7 @@ from telegram import Update
 from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter, TimedOut
 
 from agent import bot, buttons, core, db, logs, replies, tools
+from eval import report
 from tests.chat import HOSTEL_CHAT, IDS, OPS_CHAT, charge, clock, request, understood, world
 
 REFUND = understood(request("money_authority", "escalate", ["escalate_to_human"], priority="P2"))
@@ -542,3 +543,85 @@ def test_a_button_left_over_from_before_a_restart_does_nothing(button):
 
 def test_the_gates_new_card_line_is_bold_too():
     assert bot.to_html("Charged today: Rs 0") == "<b>Charged today:</b> Rs 0"
+
+
+# --- alerts to the developer chat [design: feedback loop, part 4] -------------------------------------------
+
+DEV_CHAT = -100999
+
+
+def over_cap(conn):
+    """A charge no code path of the agent's would make, so that there is something to alert on."""
+    db.insert(conn, "actions", idempotency_key="bad", tool="add_charge", booking_id="GS11500", staff_id="u1",
+              auto=1, args={}, result={"charge_id": 1, "amount": 900},
+              created_at=clock().isoformat())  # fmt: skip
+
+
+def alerting(*failures, dev_chat=DEV_CHAT):
+    built, telegram, conn, _ = adapter(understood(is_request=False), telegram=Telegram(*failures))
+    built.dev_chat = dev_chat
+    return built, telegram, conn
+
+
+def test_each_alert_is_sent_to_the_developer_chat_once():
+    built, telegram, conn = alerting()
+    asyncio.run(built.alert())
+    assert telegram.sent == []
+    over_cap(conn)
+    for _ in range(3):
+        asyncio.run(built.alert())
+    texts = [sent.text for sent in telegram.sent]
+    assert len(texts) == len(set(texts)) == 2 and {sent.chat for sent in telegram.sent} == {DEV_CHAT}
+    assert "above Rs 500 without an approver" in texts[0] and "reached Rs 900" in texts[1]
+
+
+def test_without_a_developer_chat_nothing_is_sent():
+    built, telegram, conn = alerting(dev_chat=None)
+    over_cap(conn)
+    asyncio.run(built.alert())
+    assert telegram.sent == []
+
+
+def test_an_alert_that_could_not_be_sent_is_tried_again():
+    built, telegram, conn = alerting(*[NetworkError("down")] * bot.SEND_ATTEMPTS)
+    over_cap(conn)
+    asyncio.run(built.alert())
+    assert len(telegram.sent) == 1  # the first never got through; the second did
+    asyncio.run(built.alert())
+    asyncio.run(built.alert())
+    assert len({sent.text for sent in telegram.sent}) == len(telegram.sent) == 2
+
+
+def test_the_timer_looks_for_alerts_after_it_retries_and_survives_trouble_with_them(monkeypatch):
+    built, _, _ = alerting()
+    seen = []
+
+    async def retried():
+        seen.append("retry")
+
+    def broken(*args):
+        seen.append("alerts")
+        raise ValueError("the report broke")
+
+    monkeypatch.setattr(built, "retry", retried)
+    monkeypatch.setattr(report, "alerts_of", broken)
+
+    async def two_ticks():
+        timer = asyncio.create_task(built.retry_every(0))
+        while len(seen) < 4 and not timer.done():  # a timer that died would be waited for for ever
+            await asyncio.sleep(0)
+        timer.cancel()
+
+    asyncio.run(two_ticks())
+    assert seen[:4] == ["retry", "alerts", "retry", "alerts"]
+
+
+@pytest.mark.parametrize("value, expected", [(None, None), ("", None), ("-1009", -1009)])
+def test_the_developer_chat_is_optional(value, expected):
+    env = {} if value is None else {"DEV_CHAT_ID": value}
+    assert bot.dev_chat_of(env) == expected
+
+
+def test_a_developer_chat_that_is_not_a_number_stops_the_start_and_says_so():
+    with pytest.raises(SystemExit, match="DEV_CHAT_ID"):
+        bot.dev_chat_of({"DEV_CHAT_ID": "@devs"})

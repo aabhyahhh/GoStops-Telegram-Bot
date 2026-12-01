@@ -28,7 +28,8 @@ def test_secret_and_local_files_are_ignored(path):
 def test_env_example_lists_every_key_with_no_values():
     lines = (ROOT / ".env.example").read_text().splitlines()
     pairs = dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
-    assert set(pairs) == {"GROQ_API_KEY", "LLM_MODEL", "TELEGRAM_BOT_TOKEN", "OPS_CHAT_ID", "AGENT_VERSION"}
+    assert set(pairs) == {"GROQ_API_KEY", "LLM_MODEL", "TELEGRAM_BOT_TOKEN", "OPS_CHAT_ID", "AGENT_VERSION",
+                          "DEV_CHAT_ID"}  # fmt: skip
     assert all(value == "" for value in pairs.values()), "example must not carry real values"
 
 
