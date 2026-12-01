@@ -119,6 +119,7 @@ WHY = {
     "undo_expired": "too late to undo automatically",
     "undo_needs_human": "undoing an approved change is for people",
     "unconfirmed": "a change could not be read back: check what really happened",
+    "write_failed": "the system failed while making a change, and nothing was changed",
     "unreadable": "the booking could not be checked, so nothing was changed",
     "changed": "the booking changed after the last card: check, then Approve again",
     "model": "the agent judged that a person has to handle this",
@@ -340,5 +341,5 @@ def _checked_undo(conn, agent, row, request, actor, now) -> Pressed:
         return Pressed(say(language, "tap.recorded"), post=post, close=True, request=request["id"])
     if fresh is None:  # the tool refused or failed: said only to whoever pressed, as before
         return Pressed(reply.text, alert=True, request=request["id"])
-    return Pressed(say(language, "unconfirmed", booking=row["booking_id"]), alert=True, post=post, close=True,
+    return Pressed(reply.text.splitlines()[0], alert=True, post=post, close=True,
                    card=(fresh, card_text(conn, fresh)), request=request["id"])  # fmt: skip

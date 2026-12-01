@@ -234,8 +234,12 @@ PII is masked in everything that reaches a chat.
 
 ## 11. Failure handling
 
-- Write times out or returns 500: read state first. If not applied, retry once with the same idempotency key,
-  then escalate with the error.
+- Write times out or returns 500: send it once more under the **same idempotency key**, so a change already made
+  is returned, not made again [filled, corrected 1 Dec: first written as "read state first"]. If it still fails,
+  read state. Say "not done" only if what the change would touch is as it was before; otherwise say it could not
+  be confirmed. Either way a person gets a card. The same holds for a change made by Approve or Undo.
+- A change refused because the booking changed after it was read: do not act; say what changed; log it as
+  refused.
 - Partial success: report exactly what happened; escalate the rest; never say done.
 - Unexpected tool schema: treat as failure; never guess a value. Stale read: the read-back decides.
 - Malformed LLM output: one repair attempt, then escalate with the raw message.

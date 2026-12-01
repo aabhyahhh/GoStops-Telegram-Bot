@@ -313,7 +313,7 @@ def today(now: datetime):
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
 V1 = frozenset({"verify", "gate", "once"})
-VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V1 | {"lookup", "memory"}}
+VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V1 | {"lookup", "memory", "faults"}}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 STRICTEST_FIRST = ("escalate", "confirm", "refuse", "ask", "act", "ignore")
@@ -335,6 +335,11 @@ class _NeedToAsk(Exception):
     def __init__(self, what: str):
         super().__init__(what)
         self.what = what
+
+
+# A fault in the system rather than a refusal: the change may or may not have been made (SPEC section 11).
+SYSTEM_FAULTS = (tools.ToolTimeout, tools.ToolServerError, tools.PartialFailure, tools.SchemaError)
+TRIED_AGAIN = (tools.ToolTimeout, tools.ToolServerError)
 
 
 class _Unconfirmed(Exception):
@@ -618,10 +623,54 @@ class Agent:
 
     def _write(self, request_id, hostel, name, *args, **kwargs):
         """Make one change. With "verify" on, return only if a fresh read shows it."""
-        action = self._tool(request_id, name, hostel, *args, **kwargs)
+        if "faults" in self.on:
+            action = self._write_through_faults(request_id, hostel, name, args, kwargs)
+        else:
+            action = self._tool(request_id, name, hostel, *args, **kwargs)
         if "verify" in self.on:
             self._read_back(request_id, hostel, name, action)
         return action
+
+    def _write_through_faults(self, request_id, hostel, name, args, kwargs):
+        """A change that times out or errors is sent once more under the same idempotency key, so one that was
+        made is returned, not made again. If it still fails, it counts as not made only if a read shows that
+        what it would change is as it was; otherwise nothing is claimed."""
+        booking = self._booking_changed(hostel, name, args, kwargs)
+        before = self._touched(request_id, hostel, name, booking)
+        for tries_left in (1, 0):
+            try:
+                return self._tool(request_id, name, hostel, *args, **kwargs)
+            except SYSTEM_FAULTS as error:
+                if tries_left and isinstance(error, TRIED_AGAIN):
+                    log.warning("req #%s %s failed: trying once more under the same key", request_id, name)
+                    continue
+                if before is None or self._touched(request_id, hostel, name, booking) != before:
+                    log.warning("req #%s %s failed and may have been made", request_id, name)
+                    raise _Unconfirmed(booking) from error
+                log.warning("req #%s %s failed: a read shows nothing changed", request_id, name)
+                raise
+
+    def _booking_changed(self, hostel, name, args, kwargs) -> str:
+        """The booking a change is on. A locker or an undo is named by something else."""
+        if name == "undo_last_action":
+            if kwargs.get("action_id") is None:
+                return kwargs.get("booking_id")
+            row = self.conn.execute("SELECT booking_id FROM actions WHERE id = ?",
+                                    (kwargs["action_id"],)).fetchone()  # fmt: skip
+            return row["booking_id"] if row else None
+        if name == "reset_locker":
+            holders = tools.find_booking(self.conn, hostel, locker=args[0])
+            return holders[0].id if len(holders) == 1 else None
+        return args[0]
+
+    def _touched(self, request_id, hostel, name, booking):
+        """What a read shows of the part this change touches, or None if it cannot be read."""
+        if booking is None:
+            return None
+        try:
+            return verify.touched(name, self._tool(request_id, verify.read_with(name), hostel, booking))
+        except tools.ToolError:
+            return None
 
     def _read_back(self, request_id, hostel, name, action):
         row = self.conn.execute("SELECT MAX(id) FROM tool_calls WHERE request_id = ? AND name = ?",

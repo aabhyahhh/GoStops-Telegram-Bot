@@ -17,6 +17,23 @@ def _moved(seen, gone: str, held: str) -> bool:
     return held in _beds(seen) and gone not in _beds(seen)
 
 
+def touched(tool: str, seen) -> tuple:
+    """The part of a read that `tool` changes. If it is the same as before, the change was not made."""
+    if tool == "reset_locker":
+        return tuple((k.number, k.status, k.resets) for k in seen.lockers)
+    if tool == "retry_id_upload":
+        return seen.id_status, seen.id_retries
+    if tool == "reconcile_payment":
+        return (seen.status,)
+    if tool == "approve_early_checkin":
+        return seen.early_checkin_approved, seen.early_checkin_date
+    charges = tuple((c.id, c.amount, c.reason) for c in seen.charges)
+    if tool == "add_charge":
+        return charges
+    beds = tuple(sorted(_beds(seen)))
+    return beds if tool == "move_bed" else (charges, beds)  # an undo changes one or the other
+
+
 def shows(tool: str, result: dict, seen) -> bool:
     """Whether `seen` (what `read_with(tool)` returned) holds what the write said it did."""
     if tool == "add_charge":

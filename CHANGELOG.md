@@ -17,6 +17,31 @@ the difference comes from this change only.
 
 Against R2: 21 cases fixed, none newly failing.
 
+### A change that fails ("faults", SPEC section 11), 1 Dec
+
+| Metric | + memory | + faults (v2 so far) |
+|---|---|---|
+| Passed, of 164 | 144.67 | 147.67 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
+
+3 cases fixed, none newly failing: K1 K2 K10. New regression cases D-R14 and D-R15 (await review).
+
+**A fault the score did not show, in v1 and v2.** In K12 the backend adds the charge and loses its answer. Staff
+were told **"Not done"** and nobody else was told, so the money could be taken a second time. K12 *passed*: the
+score checks the data and the decision, not the words. "Done without a read-back: 0" never covered a false
+"not done". v2 is fixed; v1 is left as it was, so R2 replays exactly.
+
+- A change that times out or errors is sent once more under the same key. It cannot be applied twice.
+- If it still fails, "Not done" is said only when a read shows nothing changed; otherwise "I could not confirm".
+  A person gets a card either way, also after Approve or Undo. A guest who may be stuck is P1.
+- A partial or unreadable answer from the backend is not sent again.
+- A booking that closed between the read and the change is logged as refused (K10).
+- **Checks:** with this part off, random conversations find "Not done" replies although data had changed; with it
+  on, none in 5,000. Each of 15 new rules was broken in turn and a test failed.
+- **Limits:** if the backend also answers reads with old data, "Not done" could still be wrong. The retry is
+  safe only with a backend that honours idempotency keys; a real one must be checked for that. An AI outage is
+  not yet queued and replayed (K8 still fails).
+
 ### Conversation memory ("memory", D36), 1 Dec
 
 An answer to the agent's question now completes the request, under the same rules as any other request.

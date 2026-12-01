@@ -14,6 +14,8 @@ Behaviour is defined in [SPEC.md](SPEC.md).
 - `v2` is being built on `v1`. So far, when your message already says what to do and which room or booking, it
   no longer asks which booking; it resets a locker only when the message asks for it; and it joins your answer to
   its question (below).
+  A change that fails is sent once more without risk of doing it twice. If it still fails, a person is told, and
+  "Not done" is said only when a read shows nothing changed.
 
 Results: [runs/SUMMARY.md](runs/SUMMARY.md) and [CHANGELOG.md](CHANGELOG.md).
 

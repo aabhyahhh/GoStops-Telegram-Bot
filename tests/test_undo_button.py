@@ -79,7 +79,8 @@ def test_an_undo_that_did_not_happen_is_not_called_done_and_goes_to_a_person(ver
 @pytest.mark.parametrize("kind", ["error_500", "bad_schema", "timeout"])
 def test_an_undo_whose_read_back_fails_is_not_called_done(kind):
     built = added()
-    built.agent.toolbox = faults.Toolbox(built.conn, [{"tool": "get_booking", "kind": kind}])
+    # both reads fail: the one v2 takes before a change, and the read-back
+    built.agent.toolbox = faults.Toolbox(built.conn, [{"tool": "get_booking", "kind": kind, "times": 2}])
     pressed = press_undo(built)
     assert not says_done(pressed.post[2]) and len(cards(built)) == 1
 

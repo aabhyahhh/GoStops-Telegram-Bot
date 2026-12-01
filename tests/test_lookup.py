@@ -128,7 +128,7 @@ def test_it_can_be_switched_off():
 
 def test_v2_is_v1_plus_its_own_parts():
     older, newer = core.VERSIONS["v1"], core.VERSIONS["v2"]
-    assert newer - older == {"lookup", "memory"} and older < newer
+    assert newer - older == {"lookup", "memory", "faults"} and older < newer
 
 
 def written_in(case_id, word):

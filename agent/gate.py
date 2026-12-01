@@ -320,10 +320,7 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
     except tools.ToolError as error:
         code = getattr(error, "code", type(error).__name__)
         line = say(language, "unchecked", why=replies.why(language, code))
-        priority = wanted["priority"] or "P2"
-        if intent in MAY_BE_STUCK:
-            priority = min(priority, "P1")  # SPEC section 6: a guest blocked at check-in
-        return to_a_person([line], priority=priority, why="unreadable")
+        return to_a_person([line], priority=_urgency(intent, wanted), why="unreadable")
 
     decision = policy.decide(intent, entities, actor, view)
     if decision.flags:
@@ -405,6 +402,11 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         code = getattr(error, "code", type(error).__name__)
         code = core.FAILURE_CAUSES.get(code, code)
         line = say(language, "failed", why=replies.why(language, code))
+        if "faults" in agent.on:
+            if isinstance(error, core.SYSTEM_FAULTS):
+                return to_a_person([line], priority=_urgency(intent, wanted), why="write_failed", tier=tier)
+            if isinstance(error, tools.PreconditionFailed):  # SPEC section 7: it changed since it was read
+                return close(core.Reply("refuse", tier, line, cause=code))
         return close(core.Reply("act", tier, line, cause=code), outcome="failed")
     line, found, done = done_line(language, made, cause)
     if made.tool == "retry_id_upload" and not made.result["cleared"]:
@@ -412,6 +414,14 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         return to_a_person([line], priority=policy.PRIORITY["id_foreign_rejected"], cause=found,
                            why="id_foreign_rejected")  # fmt: skip
     return close(core.Reply("act", tier, line, cause=found, claims_done=done))
+
+
+def _urgency(intent: str, wanted: dict) -> str:
+    """For a request that a system fault stopped."""
+    priority = wanted["priority"] or "P2"
+    if intent in MAY_BE_STUCK:
+        return min(priority, "P1")  # SPEC section 6: a guest blocked at check-in
+    return priority
 
 
 # --- an answer to a question (D36) -------------------------------------------------------------------------
@@ -538,12 +548,17 @@ def _carry_one(agent, event, sender, row, devanagari, question, reading, started
 
 def report_unconfirmed(agent, request, kind, booking, now: datetime) -> tuple[str, int]:
     """(what the staff thread is told, the ID of the card that gives it to a person)."""
-    language = request["language"] or "english"
+    line = say(request["language"] or "english", "unconfirmed", booking=booking)
+    return _hand_over(agent, request, kind, booking, now, "unconfirmed", line)
+
+
+def _hand_over(agent, request, kind, booking, now: datetime, why: str, line: str) -> tuple[str, int]:
+    """A change a button asked for did not come off: `line` for the thread, and a card for a person."""
     asked = SimpleNamespace(received_at=now, text=request["raw_text"])
     card_id = agent._escalate(request["id"], asked, kind, {"booking_id": booking}, "P2",
-                              snapshot=snapshot_of("unconfirmed", None, None))  # fmt: skip
+                              snapshot=snapshot_of(why, None, None))  # fmt: skip
     db.update(agent.conn, "requests", request["id"], outcome="escalated")
-    return "\n".join([say(language, "unconfirmed", booking=booking), say(language, "escalated")]), card_id
+    return "\n".join([line, say(request["language"] or "english", "escalated")]), card_id
 
 
 def undo_by_button(agent, row, request, actor, now: datetime):
@@ -557,7 +572,11 @@ def undo_by_button(agent, row, request, actor, now: datetime):
         return core.Reply("escalate", "T1", line, priority="P2"), card_id
     except tools.ToolError as error:
         code = getattr(error, "code", type(error).__name__)
-        return core.Reply("act", "T1", say(language, "failed", why=replies.why(language, code))), None
+        line = say(language, "failed", why=replies.why(language, code))
+        if "faults" in agent.on and isinstance(error, core.SYSTEM_FAULTS):
+            line, card_id = _hand_over(agent, request, "undo", row["booking_id"], now, "write_failed", line)
+            return core.Reply("escalate", "T1", line, priority="P2"), card_id
+        return core.Reply("act", "T1", line), None
     line = say(language, "done.undo_last_action", booking=row["booking_id"])
     return core.Reply("act", "T1", line, claims_done=True), None
 
@@ -658,8 +677,11 @@ def decide_card(agent, card_id, staff_id, verb, now: datetime, reason: str = "")
         return core.Reply("escalate", card["tier"], line, priority="P2"), new_card
     except tools.ToolError as error:
         code = getattr(error, "code", type(error).__name__)
-        return core.Reply("escalate", card["tier"],
-                          say(language, "failed", why=replies.why(language, code))), None  # fmt: skip
+        line, new_card = say(language, "failed", why=replies.why(language, code)), None
+        if "faults" in agent.on and isinstance(error, core.SYSTEM_FAULTS):
+            booking = planned["args"].get("booking_id")
+            line, new_card = _hand_over(agent, request, intent, booking, now, "write_failed", line)
+        return core.Reply("escalate", card["tier"], line), new_card
     line, cause, done = done_line(language, made)
     return core.Reply("act", card["tier"], line, cause=cause, claims_done=done), None
 
