@@ -206,6 +206,9 @@ An escalation past its deadline raises a developer alert.
 - A **bare number** (nothing but a number, with at most "Rs" or "rupees") answers only if it comes from the person
   who asked, or from someone who uses Telegram's Reply on that question or taps its button [gate D36]. Otherwise
   it is read as a new message.
+- A Reply to a message that is no open question answers none [filled, 1 Dec review]. (In a Telegram topic, the
+  "reply" to the topic's first message is not a Reply.) Editing a message closes every question that came out of
+  it [filled, 1 Dec review].
 - A question stays open for 30 minutes. Code reads the answer, adds it to the request and runs the same rules,
   with whoever answered as the one acting [gate D36].
 - "ek min" / "wait": do nothing. "cancel that request": drop it and confirm briefly.
@@ -270,7 +273,9 @@ PII is masked in everything that reaches a chat.
   by the rules on the bookings as they are then, and its reply says which message it answers (as does any reply
   more than 30 minutes after its message). **After 30 minutes unread, a person gets the message and it is never
   run** [gate, owner 1 Dec], so a person and the agent cannot both do it. An edit replaces the saved text. If the
-  sender sends a "don't" or "cancel" word while theirs wait, none of theirs runs: a person gets them all. Saved
+  sender sends a "don't" or "cancel" word while theirs wait, none of theirs runs: a person gets them all. Nothing
+  is retried in front of a safety message, an edit is taken in before its message is run, each replay's reply is
+  sent as it is made, and the timer never runs in the middle of a new message [filled, 1 Dec review]. Saved
   messages do not survive a restart of the mock service.
 - Telegram send fails: retry with backoff; log as undelivered.
 - "Done" is said only after a read-back confirms the new state. That holds for what a button does too: a change

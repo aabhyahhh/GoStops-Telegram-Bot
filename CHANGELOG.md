@@ -38,9 +38,45 @@ quoted in it (a test checks).
 | `queue` | K8 |
 
 **Other checks:** 5,000 random conversations over follow-ups, edits, forwards, Yes taps, outages and retries, and
-5,000 more over buttons with failing writes: no rule broken. The first of these tests was shown to catch six
-removed safeguards. `lookup`, `memory` and `faults`, below, were built before R3 and measured against R2's
-recorded answers.
+5,000 more over buttons with failing writes: no rule broken. The first of these tests was shown to catch eight
+removed safeguards (two of them added after the review below). `lookup`, `memory` and `faults`, below, were built
+before R3 and measured against R2's recorded answers.
+
+**A limit this work does not remove.** The model call blocks the bot: while it waits on a Groq service that hangs
+(about three minutes with its retries), nothing else is handled, a safety report included. Earlier versions wait
+the same way; v2's retry during an outage adds such a wait each minute. Nothing waits in front of a safety message
+in the queue itself, but it can wait for a call already under way.
+
+### Found by the independent review of v2, 1 Dec, and fixed (D-R27 D-R28 D-R29)
+
+All of v2 was reviewed by a second agent. **Neither the dev set (163 of 164, double-applied 0) nor my random tests
+had found these**; the random tests now check for the first two.
+
+| What happened | Now |
+|---|---|
+| **A guest billed for both versions:** editing a message whose question was open left both questions open, and one "haan" carried out both | An edit closes every question that came out of the message, however many answers later |
+| **A yes meant for someone else added money:** "haan" sent with Reply to a colleague's chat confirmed "add it again?" | A Reply to a message that is no open question answers nothing. This changes the approved memory design, which matched such a reply as usual |
+| A saved message edited just as the model came back ran with its **old** amount | Its new text is taken in first; later ones keep their place |
+| If one saved message broke on replay, the replies for those already run were **never sent**, though their changes were made | Each reply is sent as it is made; the console handles the typed line even if a retry breaks |
+| A safety message during an outage waited for model calls first | Nothing is retried before it, and while messages wait it is raised without a model call |
+| The 60-second retry could wake while the bot was sending, and **run a message being taken back** | The timer and new messages take turns |
+
+Also fixed while there: an edited follow-up could take its booking from its own earlier version; and in a Telegram
+group with topics every message looks like a reply, which the stricter Reply rule would have mistaken. R3's results
+are unchanged by these fixes, byte for byte.
+
+**Found by the review and left as they are:**
+
+- Hinglish staff get the outage replies in English (the language is not known while the model is down; v1 too).
+- Someone not on the staff list is also told their message is saved; later messages in that chat wait behind it
+  until the retry refuses it.
+- A new request of the same kind closes the same person's older open question about another booking, without
+  saying so (the approved memory design).
+- Editing a message after its approval card was posted does not change the card (as in v1): **an approver sees the
+  old amount.**
+- "Still not working" is understood in roman Hinglish only. In English, within 10 minutes the reply is "already
+  done" (true), and after that a locker is reset again.
+- "towel" and "towels" count as two different charges.
 
 ### The model is down, or the reply is late ("queue"), 1 Dec (K8)
 
@@ -110,7 +146,7 @@ D5 D6 F2 H5 fixed, none newly failing. Guard cases D-R17 to D-R20 (await review)
 ### The same thing asked again ("repeats"), 1 Dec (F5 F-O1)
 
 While a card for it is open: "already with the team", and no second card. Within 10 minutes of a change: the
-booking is read again, and only if the change is still there is it "already done". Nothing is changed twice.
+booking is read again, and only if the change is still there is it "already done", with nothing changed again.
 
 | Metric | + the sign | + repeats |
 |---|---|---|

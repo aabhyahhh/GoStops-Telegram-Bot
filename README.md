@@ -66,6 +66,8 @@ The mock data starts fresh on every run. With `v2` you can answer the agent's qu
 - When the agent knows 2 to 4 choices it lists them. Tap one, or type its number. In a list of free beds, type
   the bed's own number.
 - `cancel that request` drops the question. `ek min` leaves it open.
+- A **Reply** to any other message is never taken as an answer. **Editing** your message closes the questions it
+  had raised, and the new text is read afresh.
 - The rules apply to whoever answers, so an answer can still need approval or be refused.
 
 **Asking for the same thing again** does not do it twice. While a card for it is open you are told it is already
@@ -91,7 +93,8 @@ forwarded message is never acted on by itself: the reply lists how it was read a
 **When the model is down**, your message is saved and the agent says so. It is retried before anything newer and
 every 60 seconds, and runs under the same rules on the booking as it is then. After 30 minutes a person gets it and
 the agent never runs it. If you send "mat karo" or "cancel" meanwhile, none of your waiting messages runs. Saved
-messages are lost if the bot restarts, because its mock database is rebuilt.
+messages are lost if the bot restarts, because its mock database is rebuilt. While the model service hangs, the bot
+can take about three minutes to move on from one call, and handles nothing else meanwhile.
 
 **Editing a message the agent already acted on** changes nothing. If the edit raised a charge, the reply says
 `If the total should be Rs 300, say so`; your `haan` then adds only the difference, within 30 minutes and only if

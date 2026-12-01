@@ -73,8 +73,11 @@ def chat(lines, out, conn, agent, toolbox, *, hostel: str, sender: str, now) -> 
         try:
             for earlier, answer in agent.catch_up(now(), event):  # anything saved earlier goes first
                 show(earlier, answer)
-            show(event, agent.handle(event))
         except Exception as error:  # keep the conversation open, and say what broke
+            say_(f"error: {type(error).__name__}: {error}")
+        try:
+            show(event, agent.handle(event))
+        except Exception as error:
             say_(f"error: {type(error).__name__}: {error}")
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import openai
 
-from agent import db, logs, policy, replies, tools, verify
+from agent import db, logs, memory, policy, replies, tools, verify
 from agent.replies import say
 
 log = logging.getLogger("gostops.agent")
@@ -431,14 +431,15 @@ class Agent:
 
         return any(s.event.update_id == event.update_id for s in outage.waiting(self.conn))
 
-    def catch_up(self, now: datetime, incoming: Event | None = None) -> list[tuple]:
-        """Run what was saved while the model was down; see agent/outage.py. Adapters call this on a timer,
-        and with `incoming` before they hand over a new message."""
+    def catch_up(self, now: datetime, incoming: Event | None = None):
+        """Run what was saved while the model was down, giving each (message, reply) as it is made; see
+        agent/outage.py. Adapters call this on a timer, and with `incoming` before they hand over a new
+        one."""
         if "queue" not in self.on:
-            return []
+            return
         from agent import outage
 
-        return outage.catch_up(self, now, incoming)
+        yield from outage.catch_up(self, now, incoming)
 
     def _handle(self, event: Event, saved: int | None) -> Reply | None:
         from agent import gate, outage  # here because they build on this module
@@ -481,7 +482,13 @@ class Agent:
             request_id = db.log_request(self.conn, **row, flags=flags)
             log.info("[u%s] req #%s nothing here can be read: asking", tag, request_id)
             return self._close(request_id, Reply("ask", text=say(language, line), asked="unclear"), started)
-        queueing = "queue" in self.on and saved is None and event.chat == "hostel" and not alarm
+        if "memory" in self.on and event.kind == "edit" and event.chat == "hostel":
+            memory.withdraw(self.conn, event.group_hostel, event.chat_id, event.message_id, event.received_at)
+        # I3: while others wait the model is known to be down, and a danger message must not wait for it.
+        if alarm and "queue" in self.on and saved is None and outage.waiting_here(self.conn, event):
+            wanted = [gate._safety_request()]
+            return self._serve_all(wanted, event, sender, row, language, started)
+        queueing = "queue" in self.on and saved is None and event.chat == "hostel"
         if queueing and (done := outage.before_reading(self, event, sender, row, devanagari, started)):
             return done
         to_check = None

@@ -621,10 +621,13 @@ def test_reply_picks_its_question():
     assert built.rows()[-1]["parent_id"] == 1
 
 
-def test_a_reply_to_something_else_is_matched_as_usual():
-    built = agent(which_booking("id_upload_issue"))
+def test_a_reply_to_something_else_answers_no_question():
+    """Changed by the final review of v2: what is said to another message is not an answer, even a booking ID
+    (a colleague asking "whose bag is this?" must not decide where a charge goes)."""
+    built = agent(which_booking("id_upload_issue"), understood(is_request=False))
     send(built, dev("D1"))
-    assert send(built, "GS11204", reply_to=555).claims_done
+    assert send(built, "GS11204", reply_to=555).decision == "ignore"
+    assert untouched(built) and len(open_now(built)) == 1
 
 
 def test_a_question_only_one_of_which_the_message_fits_needs_no_reply():

@@ -306,7 +306,8 @@ def _link(agent, event, sender, wanted) -> followups.Source | None:
     if kind is None:
         return None
     hostel, now = event.group_hostel, event.received_at
-    found = followups.source(agent.conn, hostel, event.chat_id, sender, event.update_id, now)
+    found = followups.source(agent.conn, hostel, event.chat_id, sender, event.update_id, event.message_id,
+                             now)  # fmt: skip
     if found is None:
         return None
     # "It still does not work" may not say what "it" is, and the model then calls it "other".
@@ -615,10 +616,8 @@ def _run_forwarded(agent, event, sender, row, devanagari, question, started):
 
 
 def after_edit(agent, event, sender, request_id, wanted: list, row: dict, reply):
-    """What to add to "I have not changed anything again" when the edit changes a charge's amount [D30]."""
-    for question in memory.open_questions(agent.conn, event.group_hostel, event.chat_id, event.received_at):
-        if question.data["asked"] == "add_difference" and question.data["ids"][0] == event.message_id:
-            memory.close(agent.conn, question.request_id, "superseded")  # a newer edit replaces its offer
+    """What to add to "I have not changed anything again" when the edit changes a charge's amount [D30]. An
+    earlier edit's offer is already closed: an edit withdraws the message's questions."""
     found = followups.edited_charge(agent.conn, event, wanted)
     if found is None or found.total == found.made:
         return reply
@@ -660,6 +659,8 @@ def take_answer(agent, event, sender, row, devanagari, started):
     hostel = event.group_hostel
     waiting = memory.open_questions(agent.conn, hostel, event.chat_id, event.received_at)
     pointed = [q for q in waiting if event.reply_to is not None and event.reply_to in q.data["ids"]]
+    if event.reply_to is not None and not pointed:
+        return None  # said to some other message: never taken as the answer to a question
     # a forwarded message's "yes" is only ever one that points at it
     opens = [q for q in waiting if q in pointed or q.data["asked"] not in policy.NEEDS_POINTING]
 

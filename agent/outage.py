@@ -116,23 +116,26 @@ def _give_up(agent, saved: Saved, now: datetime) -> core.Reply:
     return agent._close(saved.request_id, reply, started)
 
 
-def catch_up(agent, now: datetime, incoming: core.Event | None = None) -> list[tuple]:
-    """(the saved message, the reply to it) for each one dealt with now, oldest first. Stops at the first the
-    model still cannot read. `incoming` is a message about to be handled: if it takes the sender's waiting
-    ones back, none of those may run first."""
-    done = []
+def catch_up(agent, now: datetime, incoming: core.Event | None = None):
+    """Give (the saved message, the reply to it) for each one dealt with now, oldest first, as soon as it is
+    dealt with: whatever breaks later, what has been done has been told. Stops at the first the model still
+    cannot read. `incoming` is a message about to be handled: nothing waits in front of a danger message, and
+    what the incoming one takes back or edits must not run first."""
+    if incoming is not None and policy.SAFETY_WORDS.search(incoming.text):
+        return
     for saved in waiting(agent.conn):
         event = saved.event
         if (now - event.sent_at).total_seconds() > policy.GIVE_UP_MINUTES * 60:
-            done.append((event, _give_up(agent, saved, now)))
+            yield event, _give_up(agent, saved, now)
             continue
-        if incoming is not None and policy.takes_back(incoming.text):
-            theirs = (incoming.sender, incoming.group_hostel, incoming.chat_id)
-            if (event.sender, event.group_hostel, event.chat_id) == theirs:
+        if incoming is not None:
+            same_chat = (event.group_hostel, event.chat_id) == (incoming.group_hostel, incoming.chat_id)
+            if same_chat and incoming.kind == "edit" and event.message_id == incoming.message_id:
+                return  # its new text has to be taken in first; what came after it keeps its place
+            if same_chat and event.sender == incoming.sender and policy.takes_back(incoming.text):
                 continue
         reply = agent.handle(replace(event, received_at=now), saved=saved.request_id)
         if reply is None:  # the model is still down
-            break
+            return
         memory.close(agent.conn, saved.request_id, "replayed")
-        done.append((event, reply))
-    return done
+        yield event, reply

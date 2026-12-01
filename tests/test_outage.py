@@ -24,7 +24,7 @@ ABOUT = "About your message from"
 def retry(built, minutes=1):
     """The retry, `minutes` after the latest message."""
     built.minutes = getattr(built, "minutes", 0) + minutes
-    return built.agent.catch_up(START + timedelta(minutes=built.minutes))
+    return list(built.agent.catch_up(START + timedelta(minutes=built.minutes)))
 
 
 def saved_while_down(*answers, text="GS11500 pe 200 towel add karo", **settings):
@@ -121,7 +121,7 @@ def test_a_retry_that_comes_with_the_take_back_does_not_run_it_first():
     built, _ = saved_while_down(TOWEL)
     words = core.Event(2, 2, "hostel", "H1", "u1", "text", "mat karo", START + timedelta(minutes=1),
                        START + timedelta(minutes=1))  # fmt: skip
-    assert built.agent.catch_up(words.received_at, words) == [] and untouched(built)
+    assert list(built.agent.catch_up(words.received_at, words)) == [] and untouched(built)
     assert built.agent.handle(words).decision == "escalate" and retry(built) == []
 
 
@@ -186,7 +186,7 @@ def test_nothing_is_added_to_silence():
 def test_without_the_part_staff_are_asked_to_send_it_again():
     built, reply = saved_while_down(without=("queue",))
     assert "Please send it again" in reply.text and "saved" not in reply.text
-    assert built.agent.catch_up(START) == [] and built.rows()[0]["pending"] is None
+    assert list(built.agent.catch_up(START)) == [] and built.rows()[0]["pending"] is None
 
 
 def test_the_sentences_exist_in_all_three_languages():

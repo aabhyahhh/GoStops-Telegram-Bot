@@ -109,6 +109,19 @@ def supersede(conn, hostel: str, chat_id, sender, intent: str, message_id, now: 
             close(conn, question.request_id, "superseded")
 
 
+def withdraw(conn, hostel: str, chat_id, message_id: int, now: datetime) -> None:
+    """The message was edited: every question that came out of it closes, however many answers later. Left
+    open, one "haan" would carry out the old version as well as the new."""
+    rows = conn.execute(
+        "WITH RECURSIVE mine(id) AS (SELECT id FROM requests WHERE message_id = ? AND hostel_id IS ? "
+        "AND chat_id IS ? UNION SELECT c.id FROM requests c JOIN mine ON c.parent_id = mine.id) "
+        "SELECT id FROM mine", (message_id, hostel, chat_id))  # fmt: skip
+    theirs = {row["id"] for row in rows}
+    for question in open_questions(conn, hostel, chat_id, now):
+        if question.request_id in theirs:
+            close(conn, question.request_id, "superseded")
+
+
 # --- reading an answer -----------------------------------------------------------------------------------
 
 

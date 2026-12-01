@@ -101,6 +101,15 @@ def _kind(message, edited: bool) -> str | None:
     return "text" if message.text else None
 
 
+def _replied_to(message) -> int | None:
+    """The message this one replies to. In a forum topic Telegram marks every message as a reply to the
+    topic's first, service message, which is nobody replying to anything."""
+    replied = message.reply_to_message
+    if replied is None or replied.forum_topic_created:
+        return None
+    return replied.message_id
+
+
 def _decision_buttons(card_id: int) -> list:
     return [[("Approve", f"approve:{card_id}"), ("Reject", f"reject:{card_id}")]]
 
@@ -112,6 +121,8 @@ class Adapter:
         self.conn, self.agent, self.toolbox = conn, agent, toolbox
         self.ops_chat, self.send, self.now, self.sleep = ops_chat, send, now, sleep
         self.seen = set()
+        # The retry timer is a task of its own: it must not run saved messages in the middle of a new one.
+        self.turn = asyncio.Lock()
         # On every button: a restart rebuilds the data, so an old card 1 must not decide the new card 1.
         self.session = secrets.token_hex(4)
 
@@ -151,7 +162,7 @@ class Adapter:
             sent_at=(message.edit_date or message.date).astimezone(core.IST),
             received_at=self.now(),
             chat_id=message.chat.id,
-            reply_to=message.reply_to_message.message_id if message.reply_to_message else None,
+            reply_to=_replied_to(message),
         )
 
     async def on_message(self, update: Update, context=None) -> None:
@@ -162,7 +173,11 @@ class Adapter:
             log.info("[u%s] already handled: Telegram delivered it again", event.update_id)
             return
         self.seen.add(event.update_id)
-        await self.retry(event)  # anything saved earlier goes first
+        async with self.turn:
+            await self._catch_up(event)  # anything saved earlier goes first
+            await self._handle(event)
+
+    async def _handle(self, event: core.Event) -> None:
         try:
             reply = self.agent.handle(event)
         except Exception:  # whatever broke, the person who asked must not be left in silence
@@ -172,8 +187,13 @@ class Adapter:
         if reply is not None:  # None: handled before, nothing to say
             await self._respond(event, reply)
 
-    async def retry(self, incoming: core.Event | None = None) -> None:
-        """Run what was saved while the model was down. Trouble here never stops what comes next."""
+    async def retry(self) -> None:
+        """The timer's turn: run what was saved while the model was down."""
+        async with self.turn:
+            await self._catch_up()
+
+    async def _catch_up(self, incoming: core.Event | None = None) -> None:
+        """Each reply is sent as it is made. Trouble here never stops what comes next."""
         try:
             for earlier, reply in self.agent.catch_up(self.now(), incoming):
                 await self._respond(earlier, reply)
