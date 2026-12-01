@@ -6,14 +6,17 @@ typed in a chat reaches it. Lessons live in a database of their own, so they out
 
 python -m agent.lessons correct REQUEST --room-name NAME --room NUMBER --by STAFF
 python -m agent.lessons list | label REQUEST --label U1 --by STAFF
-python -m agent.lessons approve N --by STAFF | reject N --by STAFF | rollback N --by STAFF
+python -m agent.lessons approve N --by STAFF [--live] | reject N --by STAFF | rollback N --by STAFF
 """
 
 import argparse
+import os
 import sys
 from dataclasses import dataclass, fields
 from datetime import datetime
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 from agent import core, db, followups, gate, memory, policy, signals
 
@@ -143,8 +146,9 @@ def correct(store, log, log_name: str, request_id: int, room_name: str, room: st
     return next(lesson for lesson in listed(store) if lesson.id == number)
 
 
-def decide(store, log, lesson_id: int, verb: str, by: str, now: datetime) -> Lesson:
-    """Approve or reject a proposed lesson, or roll back an approved one."""
+def decide(store, log, lesson_id: int, verb: str, by: str, now: datetime, check=None) -> Lesson:
+    """Approve or reject a proposed lesson, or roll back an approved one. An approval counts only after the
+    cases have been replayed with the lesson in place (eval/loop.py; `check` stands in for it in tests)."""
     lesson = next((x for x in listed(store) if x.id == lesson_id), None)
     if lesson is None:
         raise Refused(f"there is no lesson {lesson_id}")
@@ -152,11 +156,40 @@ def decide(store, log, lesson_id: int, verb: str, by: str, now: datetime) -> Les
     wanted, becomes = MOVES[verb]
     if lesson.status != wanted:
         raise Refused(f"lesson {lesson_id} is {lesson.status}: only a {wanted} one can be {becomes}")
+    if verb == "approve":
+        if check is None:
+            from eval import loop  # only here: the running agent never needs the eval harness
+
+            check = loop.check_lesson
+        found = check(lesson, approved(store, lesson.hostel))
+        if not found.ok:
+            raise Refused(f"lesson {lesson_id} is not approved.\n{found.report()}")
     db.update(store, "lessons", lesson_id, status=becomes, decided_by=by, decided_at=now.isoformat())
     return next(x for x in listed(store) if x.id == lesson_id)
 
 
 # --- the commands ----------------------------------------------------------------------------------------
+
+
+def _gate(live: bool):
+    """The check an approval runs, as the command runs it: it prints what it found."""
+    from eval import loop, run  # only here: the running agent never needs the eval harness
+
+    if live:
+        load_dotenv(ROOT / ".env")
+    model = core.groq_llm(os.environ) if live else None
+
+    def check(lesson, others):
+        print("replaying the dev and regression cases with the lesson in place ...", flush=True)
+        try:
+            found = loop.check_lesson(lesson, others, live=model)
+        except run.LiveRunFailed as error:
+            raise Refused(f"the live check could not finish, so nothing was approved. {error}") from None
+        if found.ok:
+            print(found.report())
+        return found
+
+    return check
 
 
 def _show(lesson: Lesson) -> str:
@@ -175,6 +208,9 @@ def _arguments(argv):
         one = commands.add_parser(what, parents=[shared])
         one.add_argument("number", type=int, help="a request number, or a lesson number to decide")
         one.add_argument("--by", required=True, help="your staff ID: an approver's")
+        if what == "approve":
+            saved = "ask the real model for any answer the check has none saved for"
+            one.add_argument("--live", action="store_true", help=saved)
         if what == "correct":
             one.add_argument("--room-name", required=True)
             one.add_argument("--room", required=True)
@@ -203,9 +239,10 @@ def main(argv=None) -> None:
             lesson = correct(store, log, args.log.name, args.number, args.room_name, args.room, args.by, now,
                              args.label)  # fmt: skip
         else:
-            lesson = decide(store, log, args.number, args.what, args.by, now)
+            check = _gate(args.live) if args.what == "approve" else None
+            lesson = decide(store, log, args.number, args.what, args.by, now, check)
         print(_show(lesson))
-    except Refused as why:
+    except (Refused, core.ConfigError) as why:
         sys.exit(str(why))
 
 

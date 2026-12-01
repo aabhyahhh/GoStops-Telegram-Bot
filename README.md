@@ -124,6 +124,10 @@ uses the mock approver `a1` and room 204; `7` is the request number printed in t
 .venv/bin/python -m agent.lessons rollback 1 --by a1     # not used from the next message
 ```
 
+`approve` first replays the dev and regression cases with the lesson in place. It needs no key unless a case's
+message uses the name; then it stops and names those cases, and `approve ... --live` asks the real model for their
+answers (kept in `logs/gate/`).
+
 `correct` reads the running Telegram bot's log; `--log FILE` names an earlier one (`logs/history/`). The console
 chat keeps no log to correct, but it does use approved lessons. `correct` is refused unless something besides the
 agent says the request went wrong, or it ended in a question or with a person. The name must be in that message,

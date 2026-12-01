@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent import bot, buttons, cli, core, db, lessons, logs, policy, replies, signals
-from eval import report, run
+from eval import loop, report, run, score
 from tests.chat import OPS_CHAT
 from tests.test_gate import cards, untouched
 from tests.test_memory import START, agent, open_now, send
@@ -32,8 +32,13 @@ def correct(built, store, number=1, name="library", room="204", by="a1", **more)
     return lessons.correct(store, built.conn, "live.db", number, name, room, by, START, **more)
 
 
-def decide(built, store, number, verb, by="a1"):
-    return lessons.decide(store, built.conn, number, verb, by, START)
+def passes(lesson, others):
+    """Stands in for the gate where a test is about something else: the real one replays every case."""
+    return loop.Gate(True, [], [], [], [])
+
+
+def decide(built, store, number, verb, by="a1", check=passes):
+    return lessons.decide(store, built.conn, number, verb, by, START, check=check)
 
 
 def listed(store):
@@ -643,3 +648,196 @@ def test_the_program_gives_its_agent_the_stored_approved_lessons(program, monkey
     later.commit()
     assert [(x.room_name, x.room) for x in running.lessons("H1")] == [("library", "204")]
     assert running.lessons("H2") == []
+
+
+# --- the gate before approval -------------------------------------------------------------------------------
+# D6 is the dev case "105 wale guest pe 120 rupaye ka soap kit lagao": a lesson naming "soap" touches it.
+
+
+def lesson_for(name, room="204"):
+    return lessons.as_approved(1, "H1", {"room_name": name, "room": room})
+
+
+def recorded():
+    return sorted(str(p) for p in run.RECORDINGS.rglob("*.json"))
+
+
+def model_says(answer):
+    return lambda messages, **params: {"content": json.dumps(answer), "prompt_tokens": 1,
+                                       "completion_tokens": 1}  # fmt: skip
+
+
+def soap_charge(room):
+    return understood(request("add_charge", "act", room=room, amount=120, reason="soap kit"))
+
+
+@pytest.fixture
+def gate_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(loop, "GATE_FOLDER", tmp_path / "gate")
+    return tmp_path / "gate"
+
+
+@pytest.mark.parametrize("name", ["pantry", "library"])
+def test_a_name_no_open_case_uses_passes_with_no_key(name, gate_folder):
+    """"library" is used by D-R32 to D-R36, which state their own lessons and are left as written."""
+    before = recorded()
+    assert loop.check_lesson(lesson_for(name), []) == loop.Gate(True, [], [], [], [])
+    assert recorded() == before and not gate_folder.exists()
+
+
+def test_a_case_that_uses_the_name_needs_a_live_answer_which_is_not_there(gate_folder):
+    found = loop.check_lesson(lesson_for("soap"), [])
+    assert not found.ok and "D6" in found.uses_name and "D6" in found.needs_live
+    assert not found.broke and not gate_folder.exists()
+
+
+@pytest.fixture
+def only_d6(monkeypatch):
+    """The scripted model has one answer, so it is asked about one case."""
+    real = run.load_cases
+    monkeypatch.setattr(run, "load_cases", lambda *paths: [c for c in real(*paths) if c["id"] == "D6"])
+
+
+def test_a_live_answer_is_recorded_in_a_folder_of_the_gates_own(gate_folder, only_d6):
+    before = recorded()
+    found = loop.check_lesson(lesson_for("soap"), [], live=model_says(soap_charge("105")))
+    assert found == loop.Gate(True, ["D6"], [], [], [])
+    assert recorded() == before and list(gate_folder.rglob("*.json"))
+
+
+def test_a_lesson_that_stops_a_case_passing_is_refused(gate_folder, only_d6):
+    found = loop.check_lesson(lesson_for("soap"), [], live=model_says(soap_charge("204")))
+    assert found == loop.Gate(False, ["D6"], ["D6"], [], [])
+
+
+def test_a_broken_safety_rule_is_refused_even_if_the_case_still_passes(gate_folder, only_d6, monkeypatch):
+    real, seen = score.score_case, []
+
+    def scored(case, record):
+        result = real(case, record)
+        if case["id"] == "D6":
+            seen.append(case)
+            if len(seen) == 2:  # the run with the lesson
+                result = result | {"invariants": result["invariants"] | {"safety_missed": ["made up"]}}
+        return result
+
+    monkeypatch.setattr(score, "score_case", scored)
+    found = loop.check_lesson(lesson_for("soap"), [], live=model_says(soap_charge("105")))
+    assert found == loop.Gate(False, ["D6"], [], ["D6: safety_missed"], [])
+
+
+def test_every_case_of_the_hostel_without_lessons_of_its_own_is_played_twice(monkeypatch):
+    played, real = [], run.run_case
+
+    def counted(case, make_agent, llm):
+        played.append(case["id"])
+        return real(case, make_agent, llm)
+
+    monkeypatch.setattr(run, "run_case", counted)
+    loop.check_lesson(lesson_for("pantry"), [])
+    files = [run.CASES_DIR / f"{name}.jsonl" for name in ("dev", "regression")]
+    open_cases = [c for path in files for c in run.load_cases(path)
+                  if "lessons" not in c and loop.in_hostel(c, "H1")]  # fmt: skip
+    assert sorted(played) == sorted(2 * [c["id"] for c in open_cases]) and len(open_cases) > 100
+
+
+def test_approval_runs_the_gate_and_a_failure_leaves_the_lesson_proposed(gate_folder):
+    built, store = asked("library ke paas soap wale guest ka ID upload nahi ho raha")
+    number = correct(built, store, name="soap").id
+    with pytest.raises(lessons.Refused, match="D6"):
+        lessons.decide(store, built.conn, number, "approve", "a1", START)  # the real gate
+    assert listed(store) == [("soap", "204", "proposed")]
+
+
+def test_approval_goes_through_when_the_gate_passes(gate_folder):
+    built, store = asked()
+    number = correct(built, store).id
+    assert lessons.decide(store, built.conn, number, "approve", "a1", START).status == "approved"
+
+
+def test_the_gate_is_given_the_lessons_already_approved():
+    built, store = asked()
+    first = correct(built, store).id
+    decide(built, store, first, "approve")
+    built_two = asked("pantry wale guest ka ID upload nahi ho raha")[0]
+    second = correct(built_two, store, name="pantry", room="105").id
+    given = []
+
+    def check(lesson, others):
+        given.append((lesson.room_name, [x.room_name for x in others]))
+        return passes(lesson, others)
+
+    decide(built_two, store, second, "approve", check=check)
+    assert given == [("pantry", ["library"])]
+
+
+def test_rejecting_and_rolling_back_never_wait_for_the_gate():
+    def check(lesson, others):
+        raise AssertionError("the gate ran")
+
+    built, store = asked()
+    number = correct(built, store).id
+    decide(built, store, number, "reject", check=check)
+    number = correct(built, store).id
+    decide(built, store, number, "approve")
+    assert decide(built, store, number, "rollback", check=check).status == "rolled_back"
+
+
+def test_someone_who_may_not_approve_is_refused_before_anything_is_replayed():
+    def check(lesson, others):
+        raise AssertionError("the gate ran")
+
+    built, store = asked()
+    number = correct(built, store).id
+    with pytest.raises(lessons.Refused, match="approver"):
+        decide(built, store, number, "approve", by="u1", check=check)
+
+
+def on_disk(tmp_path, text=TEXT, name="library"):
+    """A log and a store as the commands find them, holding one proposed lesson."""
+    built, _ = asked(text)
+    log, store = tmp_path / "log.db", tmp_path / "lessons.db"
+    saved = db.connect(log)
+    built.conn.backup(saved)
+    saved.close()
+    kept = lessons.open_store(store)
+    lessons.correct(kept, built.conn, log.name, 1, name, "204", "a1", START)
+    return ["approve", "1", "--by", "a1", "--log", str(log), "--store", str(store)], kept
+
+
+def test_the_approve_command_says_what_it_checked(tmp_path, capsys, gate_folder):
+    command, store = on_disk(tmp_path)
+    lessons.main(command)
+    said = capsys.readouterr().out
+    assert "cases whose message uses the name: none" in said and "[approved]" in said
+    assert listed(store) == [("library", "204", "approved")]
+
+
+def test_the_approve_command_says_why_not(tmp_path, gate_folder):
+    command, store = on_disk(tmp_path, "library ke paas soap wale guest ka ID upload nahi ho raha", "soap")
+    with pytest.raises(SystemExit) as stopped:
+        lessons.main(command)
+    assert "have no saved answer (add --live)" in str(stopped.value) and "D6" in str(stopped.value)
+    assert listed(store) == [("soap", "204", "proposed")]
+
+
+def test_a_live_check_without_a_key_says_so_and_approves_nothing(tmp_path, monkeypatch, gate_folder):
+    command, store = on_disk(tmp_path)
+    monkeypatch.setattr(lessons, "load_dotenv", lambda *a, **k: None)  # keeps real keys out of the test run
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        lessons.main([*command, "--live"])
+    assert "GROQ_API_KEY" in str(stopped.value) and listed(store) == [("library", "204", "proposed")]
+
+
+def test_a_live_check_that_loses_the_model_approves_nothing(tmp_path, monkeypatch, gate_folder, only_d6):
+    command, store = on_disk(tmp_path, "library ke paas soap wale guest ka ID upload nahi ho raha", "soap")
+
+    def down(messages, **params):
+        raise core.LLMUnavailable("down")
+
+    monkeypatch.setattr(lessons, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(core, "groq_llm", lambda environ: down)
+    with pytest.raises(SystemExit) as stopped:
+        lessons.main([*command, "--live"])
+    assert "nothing was approved" in str(stopped.value) and listed(store) == [("soap", "204", "proposed")]

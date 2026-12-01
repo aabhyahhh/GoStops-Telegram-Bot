@@ -334,6 +334,7 @@ A lesson is one fact: **a name this hostel's staff use for a room**. It is the o
 |---|---|---|
 | Correct | an approver, `python -m agent.lessons correct` | the request is from their hostel and was not simply counted right: a 👎, an undo, a reversal, a question or a person; the room exists; the name is 1 to 3 words of letters, 3 to 30 characters, in that message, not a guest's name and not a word the agent already reads; no other open lesson for the name |
 | Approve, reject, roll back | an approver | only approved lessons are ever read, again at each message |
+| Before an approval counts | code | the dev and regression cases of the hostel, played with and without the lesson: none stops passing, no safety rule breaks, none lacks an answer |
 | Use | v2 only, switch `lessons` | only on a message in that hostel's group that uses the name, as whole words |
 
 - Corrections and approvals are typed commands. Nothing said in a chat creates or approves a lesson, and the line

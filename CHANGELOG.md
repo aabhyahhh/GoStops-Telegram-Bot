@@ -44,6 +44,15 @@ Three faults were found and fixed while building it:
   saamne 105 wale guest", an answer of 204 would have passed the check. A hostel room that is written and left out
   of the answer now means ask.
 
+### The check before approval
+
+`approve` first plays the dev and regression cases of that hostel with the lesson in place (`eval/loop.py`), with no
+key, and refuses if a case that passed no longer does, a safety rule breaks, or a case has no saved answer. For a
+name no case uses, such as "library", it takes about a second. `--live` asks the real model for what is missing and
+keeps those answers in `logs/gate/`. A case that states its own lessons, even none, is about exactly those and is
+left as written. D-R33 now states "none" (`"lessons": []`): its message and expected result are unchanged, but
+without that statement it would have refused every lesson for "library".
+
 ## v2: understanding and conversation (R3), 1 Dec
 
 | Metric | R2 (v1) | R3 (v2) |
