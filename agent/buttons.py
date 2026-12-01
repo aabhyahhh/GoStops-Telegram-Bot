@@ -83,7 +83,7 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def _details(args: dict) -> list[str]:
+def details(args: dict) -> list[str]:
     lines = []
     for key, name in DETAIL_NAMES.items():
         if key in args:
@@ -162,7 +162,7 @@ def card_text(conn, card_id: int) -> str:
     found = [f"{c['name']}: {c['error'] or 'ok'}" for c in request["tool_calls"]
              if c["name"] != "escalate_to_human"]  # fmt: skip
     kind = card["summary"].split(":")[0].replace("_", " ").capitalize()
-    details = shorten("\n".join(_details(card["args"] or {})), 900)
+    known_details = shorten("\n".join(details(card["args"] or {})), 900)
     deadline = datetime.fromisoformat(card["deadline"]).astimezone(policy.IST)
     header = [
         f"Hostel: {hostel['name'] if hostel else 'not a hostel chat'}",
@@ -171,7 +171,7 @@ def card_text(conn, card_id: int) -> str:
     asked = [f"Message: {shorten(_one_line(request['raw_text']), 1500)}"]
     known = [
         f"Type: {kind}",
-        *([details] if details else []),
+        *([known_details] if known_details else []),
         f"Found: {shorten(_one_line('; '.join(found)) or 'nothing looked up', 600)}",
     ]
     snapshot = card["snapshot"] or {}

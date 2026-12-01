@@ -231,6 +231,12 @@ An escalation past its deadline raises a developer alert.
   that asks for an item or service is a `service_request` even if it also mentions a person [gate D27].
 - Screenshot with no caption: ask one line. Voice note: ask to type it (log `unsupported_modality`). Forwarded
   complaint with no instruction: ask what action is wanted; flag for guest relations.
+- **Any forwarded message with a request in it** [gate, owner 1 Dec]: nothing is done. The reply offers a Yes
+  button and lists what Yes would act on. Yes is the button, `/yes` in the console, or "haan" sent with
+  Telegram's Reply; a loose "haan" never counts. Any staff member of the hostel may say it, once, within 30
+  minutes, and the rules judge whoever does, on the booking as it is then. No second model call: the first
+  reading is used; its "ignore" is set aside, its "ask", "escalate" and "refuse" stand. Safety words are raised at
+  once. A forwarded message is never linked to an earlier request.
 
 ## 9. Language [gate D8, policy]
 

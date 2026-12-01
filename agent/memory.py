@@ -47,7 +47,7 @@ THINGS_IN_AN_ANSWER = {
     "unclear": EVERY_THING,  # the answer is an action: it may say what the action is on
 }  # fmt: skip
 # Questions that a plain "no" ends.
-YES_OR_NO = ("confirm_repeat", "confirm_amount", "confirm_linked", "add_difference")
+YES_OR_NO = ("confirm_repeat", "confirm_amount", "confirm_linked", "add_difference", "forward_yes")
 BOOKING_ID = re.compile(r"gs\d{5}")
 CURRENCY = {"rs", "rupees", "रुपये"}  # what may stand beside a number that is still "bare"
 NUMBER_FOR = {"to_bed": "to_bed", "bed_unavailable": "to_bed", "from_bed": "from_bed", "locker": "locker",
@@ -228,6 +228,8 @@ def read(question: dict, text: str, is_guest) -> Reading | None:
         return Reading("drop")
     if asked == "add_difference":
         return _insists(question, said)
+    if asked == "forward_yes":
+        return Reading("answer", {}) if _only(said, "yes") else None
     if asked == "confirm_linked":  # money on a booking nobody named: a yes counts as a bare number does
         return Reading("answer", {}, bare=True) if _only(said, "yes") else None
     bare = any(w.isdecimal() for w in said) and all(w.isdecimal() or w in CURRENCY for w in said)

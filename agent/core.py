@@ -314,7 +314,7 @@ def today(now: datetime):
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
 V1 = frozenset({"verify", "gate", "once"})
-V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats", "followups"}
+V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats", "followups", "unclear"}
 VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V2}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
@@ -394,7 +394,8 @@ class Agent:
     its own prompt, with lines on how to read staff messages. "repeats": the same thing asked again makes no
     second card and no second change. "followups": a message that points back is linked to the sender's last
     booking (a charge on it is asked about first), "it still does not work" is not fixed the same way again,
-    and a plain "undo" with one possible change is carried out.
+    and a plain "undo" with one possible change is carried out. "unclear": a voice note or a bare photo gets
+    one question, and a forwarded message is acted on only after a staff member says Yes.
     """
 
     def __init__(self, conn, toolbox, llm, version: str = "v0", *, without=()):
@@ -440,6 +441,11 @@ class Agent:
             return self._close(db.log_request(self.conn, **row), Reply(ruled.action, text=text), started)
         # Safety words are raised whether or not the model can be read.
         alarm = gated and bool(policy.SAFETY_WORDS.search(event.text))
+        if "unclear" in self.on and not alarm and (line := gate.cannot_read(self, event, sender)):
+            flags = ["unsupported_modality"] if event.kind == "voice" else None
+            request_id = db.log_request(self.conn, **row, flags=flags)
+            log.info("[u%s] req #%s nothing here can be read: asking", tag, request_id)
+            return self._close(request_id, Reply("ask", text=say(language, line), asked="unclear"), started)
         to_check = None
         if "memory" in self.on and event.chat == "hostel" and event.kind == "text" and not alarm:
             handled = gate.take_answer(self, event, sender, row, devanagari, started)
@@ -492,6 +498,9 @@ class Agent:
             return self._close(request_id, Reply("ignore"), started)
         if not devanagari:
             row["language"] = language = found["language"]
+        if "unclear" in self.on and event.kind == "forward" and not safety:
+            if policy.belongs(gate.actor_for(self.conn, sender), event.group_hostel):
+                return gate.offer_forward(self, event, sender, row, language, wanted, started)
         return self._serve_all(wanted, event, sender, row, language, started)
 
     def _serve_all(self, wanted, event, sender, row, language, started) -> Reply:

@@ -557,6 +557,60 @@ def _urgency(intent: str, wanted: dict) -> str:
     return priority
 
 
+# --- what cannot be read, and forwarded messages [design 1 Dec, part 4] ------------------------------------
+
+
+def cannot_read(agent, event, sender) -> str | None:
+    """The one line to ask when there is nothing to read: a voice note, or a photo with no caption, from this
+    hostel's own staff. None for everything else."""
+    unheard = event.kind == "voice" or (event.kind == "photo" and not event.text.strip())
+    if not unheard or event.chat != "hostel":
+        return None
+    if not policy.belongs(actor_for(agent.conn, sender), event.group_hostel):
+        return None
+    return "ask.voice" if event.kind == "voice" else "ask.photo"
+
+
+def offer_forward(agent, event, sender, row, language, wanted: list, started) -> core.Reply:
+    """A forwarded message is someone else's words: nothing is done until a staff member says Yes to it."""
+    first = wanted[0]
+    flags = ["forwarded"] + (["guest_relations"] if any(r["intent"] == "complaint" for r in wanted) else [])
+    request_id = db.log_request(
+        agent.conn, **row, intent=first["intent"], flags=flags,
+        entities={k: v for k, v in first["entities"].items() if v})  # fmt: skip
+    lines = [say(language, "ask.forward")]
+    for request in wanted:  # so that nobody says Yes without seeing how the message was read
+        what = request["intent"].replace("_", " ").capitalize()
+        found = ", ".join(buttons.details({k: v for k, v in request["entities"].items() if v}))
+        lines.append(f"- {what}: {found}" if found else f"- {what}")
+    memory.remember(agent.conn, request_id, {
+        "asked": "forward_yes", "intent": "forward", "entities": {}, "wanted": first, "all": wanted,
+        "by": sender, "language": language, "text": event.text, "at": event.received_at.isoformat(),
+        "ids": [event.message_id], "tries": 0, "turns": row["turns"],
+        "choices": [{"label": "Yes", "line": "Yes", "set": {}, "numbered": False}]})  # fmt: skip
+    core.log.info("[u%s] req #%s forwarded: asking before anything is done", event.update_id, request_id)
+    reply = core.Reply("ask", text="\n".join(lines), asked="unclear")
+    return agent._close(request_id, reply, started)
+
+
+def _run_forwarded(agent, event, sender, row, devanagari, question, started):
+    """The Yes: the reading made when the message arrived, judged now, for whoever said it. A model's "ignore"
+    meant "not said to the desk", which the Yes answers; any other caution of its stands."""
+    asked = question.data
+    memory.close(agent.conn, question.request_id, "answered")
+    core.log.info("[u%s] says yes to the forwarded message of req #%s", event.update_id, question.request_id)
+    language = "deva" if devanagari else asked["language"]
+    row = row | {"raw_text": asked["text"], "language": language, "parent_id": question.request_id,
+                 "turns": asked["turns"] + 1}  # fmt: skip
+    as_forwarded = replace(event, text=asked["text"])  # the checks on wording read the forwarded words
+    parts = []
+    for position, request in enumerate(asked["all"]):
+        meant = request | {"action": "act" if request["action"] == "ignore" else request["action"]}
+        parts.append(serve(agent, as_forwarded, sender, row, language, meant, started, position,
+                           earlier=question))  # fmt: skip
+    return core.combine(parts, once_each=True) if len(parts) > 1 else parts[0]
+
+
 # --- a message edited after the agent acted on it (SPEC section 8) ----------------------------------------
 
 
@@ -604,8 +658,10 @@ def after_edit(agent, event, sender, request_id, wanted: list, row: dict, reply)
 def take_answer(agent, event, sender, row, devanagari, started):
     """The reply if this message answers an open question; None if it is to be read as a new message."""
     hostel = event.group_hostel
-    opens = memory.open_questions(agent.conn, hostel, event.chat_id, event.received_at)
-    pointed = [q for q in opens if event.reply_to is not None and event.reply_to in q.data["ids"]]
+    waiting = memory.open_questions(agent.conn, hostel, event.chat_id, event.received_at)
+    pointed = [q for q in waiting if event.reply_to is not None and event.reply_to in q.data["ids"]]
+    # a forwarded message's "yes" is only ever one that points at it
+    opens = [q for q in waiting if q in pointed or q.data["asked"] not in policy.NEEDS_POINTING]
 
     def is_guest(name):
         return bool(tools.find_booking(agent.conn, hostel, name=name))
@@ -703,6 +759,8 @@ def _carry_one(agent, event, sender, row, devanagari, question, reading, started
     """Add what the answer gives to the request and run it again, for whoever answered."""
     if reading.kind != "answer":
         return _drop_or_wait(agent, event, row, devanagari, question, reading.kind, started)
+    if question.data["asked"] == "forward_yes":
+        return _run_forwarded(agent, event, sender, row, devanagari, question, started)
     asked, model = question.data, question.data["wanted"]
     memory.close(agent.conn, question.request_id, "answered")
     core.log.info("[u%s] answers req #%s: %s", event.update_id, question.request_id,

@@ -14,17 +14,32 @@ from dotenv import load_dotenv
 from agent import buttons, core, db, logs
 from mock import faults, seed
 
-HELP = ("Type a message as you would in the hostel group. Commands: /approve N, /reject N, /undo, /up, "
-        "/down, /help, /quit")  # fmt: skip
+HELP = ("Type a message as you would in the hostel group. Commands: /forward TEXT, /yes, /approve N, "
+        "/reject N, /undo, /up, /down, /help, /quit")  # fmt: skip
 ROLES = ("staff", "approver", "management", "unknown")
 
 
 def chat(lines, out, conn, agent, toolbox, *, hostel: str, sender: str, now) -> None:
     """Each line is a message or a command. Replies and ops cards are printed to `out`."""
-    count, last_request, last_undo = 0, None, None
+    count, last_request, last_undo, last_yes = 0, None, None, None
 
     def say_(text):
         print(text, file=out, flush=True)
+
+    def show(event, reply):
+        """The reply, any cards, and what can be pressed next."""
+        nonlocal last_request, last_undo, last_yes
+        after = buttons.follow_up(conn, event)
+        last_request, last_undo = after.request_id, after.undo_action or last_undo
+        silent = reply is None or reply.decision == "ignore"
+        say_("agent: (no reply)" if silent else f"agent [{reply.decision}]: {reply.text}")
+        for card_id, card in after.cards:
+            say_(f"--- posted to the ops group ---\n{card}\n(/approve {card_id} or /reject {card_id})")
+        if after.undo_action:
+            say_("(/undo to reverse that change)")
+        if yes := next((data for data, label in after.choices if label == "Yes"), None):
+            last_yes = yes
+            say_("(/yes to act on it)")
 
     for line in lines:
         text = line.strip()
@@ -32,10 +47,14 @@ def chat(lines, out, conn, agent, toolbox, *, hostel: str, sender: str, now) -> 
             continue
         if text == "/quit":
             return
-        if text.startswith("/"):
+        kind = "text"
+        if text.startswith("/forward ") and text[len("/forward "):].strip():
+            kind, text = "forward", text[len("/forward "):].strip()
+        elif text.startswith("/"):
             command, _, number = text[1:].partition(" ")
             data = {"approve": f"approve:{number}", "reject": f"reject:{number}", "undo": f"undo:{last_undo}",
-                    "up": f"up:{last_request}", "down": f"down:{last_request}"}.get(command)  # fmt: skip
+                    "yes": last_yes, "up": f"up:{last_request}",
+                    "down": f"down:{last_request}"}.get(command)  # fmt: skip
             if data is None:
                 say_(HELP)
                 continue
@@ -46,22 +65,15 @@ def chat(lines, out, conn, agent, toolbox, *, hostel: str, sender: str, now) -> 
             if pressed.card:
                 card_id, card = pressed.card
                 say_(f"--- posted to the ops group ---\n{card}\n(/approve {card_id} or /reject {card_id})")
+            if pressed.answer:  # a choice that was pressed is answered like a message
+                show(*pressed.answer)
             continue
         count += 1
-        event = core.Event(count, count, "hostel", hostel, sender, "text", text, now(), now())
+        event = core.Event(count, count, "hostel", hostel, sender, kind, text, now(), now())
         try:
-            reply = agent.handle(event)
-            after = buttons.follow_up(conn, event)
+            show(event, agent.handle(event))
         except Exception as error:  # keep the conversation open, and say what broke
             say_(f"error: {type(error).__name__}: {error}")
-            continue
-        last_request, last_undo = after.request_id, after.undo_action or last_undo
-        silent = reply is None or reply.decision == "ignore"
-        say_("agent: (no reply)" if silent else f"agent [{reply.decision}]: {reply.text}")
-        for card_id, card in after.cards:
-            say_(f"--- posted to the ops group ---\n{card}\n(/approve {card_id} or /reject {card_id})")
-        if after.undo_action:
-            say_("(/undo to reverse that change)")
 
 
 def _sender(hostel: str, role: str) -> str:

@@ -18,6 +18,9 @@ BOOKING_CHANGES_PER_HOUR = 5
 STAFF_CHANGES_PER_DAY = 30
 UNDO_MINUTES = 30
 QUESTION_MINUTES = 30  # how long a question waits for its answer (D36)
+# Questions only a button or Telegram's Reply can answer: yes, act on a forwarded message [owner, 1 Dec]. A
+# "haan" said into the chat must never do that.
+NEEDS_POINTING = {"forward_yes"}
 REPEAT_MINUTES = 10  # the same thing again this soon after it was done is a repeat (SPEC section 7)
 IST = ZoneInfo("Asia/Kolkata")
 HOSTEL_DAY_STARTS = timedelta(hours=6)

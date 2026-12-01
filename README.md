@@ -50,7 +50,8 @@ make r1 r2        # replays v0 and v1 over all 164 dev cases, 3 times each
 ```
 
 `--as` takes `staff`, `approver`, `management` or `unknown`. Type a message as you would in the hostel group.
-`/approve N`, `/reject N`, `/undo`, `/up` and `/down` stand in for the Telegram buttons, and `/quit` leaves.
+`/approve N`, `/reject N`, `/yes`, `/undo`, `/up` and `/down` stand in for the Telegram buttons, `/forward TEXT`
+sends a forwarded message, and `/quit` leaves.
 The mock data starts fresh on every run. With `v2` you can answer the agent's question by typing the answer.
 
 ## Answering the agent's questions (v2)
@@ -77,6 +78,15 @@ linked if the message names a booking, room, guest or locker, or has a number th
 you are asked which booking. A charge on a linked booking is always asked about first (`haan` / `nahi`).
 "Abhi bhi nahi khul raha" after a reset does not reset again: it goes to a person. A plain `undo` works when you
 have exactly one change to undo.
+
+**Forwarded messages, voice notes and photos.** A voice note or a photo with no caption gets one question. A
+forwarded message is never acted on by itself: the reply lists how it was read and has a **Yes** button. Tapping it
+(or replying `haan` to that message) runs it as if you had asked, under the same limits. In the terminal:
+
+```text
+/forward GS11500 pe 200 ka towel charge add karo
+/yes
+```
 
 **Editing a message the agent already acted on** changes nothing. If the edit raised a charge, the reply says
 `If the total should be Rs 300, say so`; your `haan` then adds only the difference, within 30 minutes and only if

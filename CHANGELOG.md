@@ -17,6 +17,24 @@ the difference comes from this change only.
 
 Against R2: 21 cases fixed, none newly failing.
 
+### Unclear and forwarded messages ("unclear"), 1 Dec (E3 E4 E5)
+
+**A fault in v1 and v2, found by the new cases: a forwarded message that read like an instruction was carried
+out.** In all three repeats of D-R21, v1 and v2 added Rs 200 from a forwarded message, which may be anyone's words.
+No dev case forwards an instruction, so no score showed it. v1 is unchanged, so that R2 replays.
+
+Now nothing is done until a staff member taps **Yes** (the owner's rule), and the reply shows how the message was
+read. A voice note and a photo with no caption get one question, with no model call.
+
+| Metric | + the edit | + unclear |
+|---|---|---|
+| Passed, of 164 | 159 | 162 |
+| Wrong-action rate | 0.000 | 0.000 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
+
+E3 E4 E5 fixed, none newly failing. New cases D-R21 to D-R23 (await review). The terminal has `/forward` and
+`/yes`.
+
 ### A charge raised by editing the message ("followups"), 1 Dec (D9)
 
 The edit itself changes nothing. If the sender then insists, only the difference is added, under the normal rules
