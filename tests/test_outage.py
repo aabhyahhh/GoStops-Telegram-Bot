@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 
-from agent import bot, buttons, cli, core, logs, replies, tools
+from agent import bot, buttons, cli, core, lessons, logs, replies, tools
 from tests.chat import OPS_CHAT, clock, world
 from tests.test_bot import Telegram, update
 from tests.test_gate import cards, untouched
@@ -255,6 +255,7 @@ def test_the_running_bot_starts_the_retry_timer_and_stops_it(monkeypatch, tmp_pa
     monkeypatch.setattr(bot, "LIVE_DB", tmp_path / "live.db")
     monkeypatch.setattr(bot, "load_dotenv", lambda *a, **k: None)  # keeps real keys out of the test run
     monkeypatch.setattr(logs, "configure", lambda path: None)
+    monkeypatch.setattr(lessons, "STORE", tmp_path / "lessons.db")
     monkeypatch.setattr(logs, "LOG_FILE", bot.ROOT / "logs" / "bot.log")
     pretend = {"TELEGRAM_BOT_TOKEN": "123456:test", "OPS_CHAT_ID": str(OPS_CHAT), "AGENT_VERSION": "v2",
                "GROQ_API_KEY": "test", "LLM_MODEL": "test"}  # fmt: skip

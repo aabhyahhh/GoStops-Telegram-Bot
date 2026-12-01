@@ -20,7 +20,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter
 from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filters
 
-from agent import buttons, core, db, logs, memory
+from agent import buttons, core, db, lessons, logs, memory
 from agent.replies import say
 from mock import faults, seed
 
@@ -329,6 +329,8 @@ def main() -> None:
         agent = core.Agent(conn, toolbox, core.groq_llm(os.environ), os.environ.get("AGENT_VERSION") or "v0")
     except (core.ConfigError, ValueError) as error:
         sys.exit(str(error))
+    taught = lessons.open_store(lessons.STORE)  # read at each message: approve and rollback hold at once
+    agent.lessons = lambda hostel: lessons.approved(taught, hostel)
     # A plain timer, no job queue: both run on the bot's own loop, after `adapter` below exists.
     async def start_retrying(app) -> None:
         app.bot_data["retrying"] = asyncio.create_task(adapter.retry_every(RETRY_SECONDS))

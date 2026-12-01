@@ -4,12 +4,16 @@ approves it, and it can be taken back. Nothing typed in a chat becomes part of t
 import json
 import subprocess
 import sys
+from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
-from agent import buttons, db, lessons, policy, signals
+from agent import bot, buttons, cli, core, db, lessons, logs, policy, replies, signals
 from eval import report, run
-from tests.test_memory import START, agent, send
+from tests.chat import OPS_CHAT
+from tests.test_gate import cards, untouched
+from tests.test_memory import START, agent, open_now, send
 from tests.test_pipeline import charge, request, understood
 
 ASKS = understood(request("id_upload_issue", "ask", asked="booking"))
@@ -290,3 +294,352 @@ def test_a_case_may_say_which_lessons_are_approved(tmp_path):
 def test_a_case_cannot_hold_a_lesson_that_could_never_be_made(bad, tmp_path):
     with pytest.raises(run.CaseError, match="lesson"):
         case_with([bad], tmp_path)
+
+
+# --- a lesson in the agent -------------------------------------------------------------------------------
+
+UPLOAD = understood(request("id_upload_issue", "act", room="204"))
+PLAIN = core.system_prompt("v2")
+
+
+def taught(*answers, store=None, **settings):
+    """v2 with a lesson store of its own, 'library' being room 204 once approved."""
+    built = agent(*answers, **settings)
+    built.store = store or lessons.open_store(":memory:")
+    built.agent.lessons = lambda hostel: lessons.approved(built.store, hostel)
+    return built
+
+
+def propose(built, name="library", room="204", status="approved", hostel="H1"):
+    return db.insert(built.store, "lessons", hostel=hostel, room_name=name, room=room, status=status,
+                     source_log="live.db", source_request=1, proposed_by="a1",
+                     created_at=START.isoformat())  # fmt: skip
+
+
+def system(built):
+    return built.asked[-1][0]["content"]
+
+
+def uploads(built):
+    return built.conn.execute("SELECT g.id_status FROM bookings b JOIN guests g ON g.id = b.guest_id "
+                              "WHERE b.id = 'GS11204'").fetchone()[0]  # fmt: skip
+
+
+def test_the_prompt_with_no_lesson_is_byte_for_byte_todays():
+    assert core.system_prompt("v2", []) == PLAIN and core.system_prompt("v0", []) == core.system_prompt("v0")
+
+
+def test_an_approved_lesson_adds_its_one_line_before_the_tools():
+    built = taught(UPLOAD)
+    number = propose(built)
+    send(built, TEXT)
+    header = (
+        "This hostel's own names for rooms. Copy the number into room only when the message uses the name:"
+    )
+    added = header + '\n- "library" is the name of room 204.\n\n'
+    assert system(built) == PLAIN.replace("Tools:\n", added + "Tools:\n")
+    assert built.rows()[0]["lessons"] == [number]
+
+
+@pytest.mark.parametrize("status", ["proposed", "rejected", "rolled_back"])
+def test_a_lesson_that_is_not_approved_never_reaches_the_model(status):
+    built = taught(UPLOAD)
+    propose(built, status=status)
+    send(built, TEXT)
+    assert system(built) == PLAIN and built.rows()[0]["lessons"] is None
+
+
+@pytest.mark.parametrize("text, hostel, settings", [
+    ("204 me guest ka ID upload nahi ho raha", "H1", {}),  # the name is not used
+    ("librarian wale guest ka ID upload", "H1", {}),  # only part of a word
+    (TEXT, "H2", {}),  # another hostel's lesson
+    (TEXT, "H1", {"without": ("lessons",)}),
+])  # fmt: skip
+def test_every_other_message_gets_todays_prompt(text, hostel, settings):
+    built = taught(UPLOAD, **settings)
+    propose(built, hostel=hostel)
+    send(built, text)
+    assert system(built) == PLAIN and built.rows()[0]["lessons"] is None
+
+
+def test_v1_never_uses_lessons():
+    built = taught(UPLOAD)
+    built.agent = core.Agent(built.conn, built.agent.toolbox, built.model, "v1")
+    built.agent.lessons = lambda hostel: lessons.approved(built.store, hostel)
+    propose(built)
+    send(built, TEXT)
+    assert system(built) == core.system_prompt("v1")
+
+
+def test_approve_then_rollback_returns_the_exact_earlier_prompt():
+    built = taught(UPLOAD, UPLOAD, UPLOAD)
+    number = propose(built, status="proposed")
+    send(built, TEXT)
+    before = system(built)
+    decide(built, built.store, number, "approve")
+    send(built, TEXT)
+    decide(built, built.store, number, "rollback")
+    send(built, TEXT)
+    assert system(built) == before == PLAIN
+
+
+def test_the_lessons_room_is_acted_on_and_the_reply_names_the_booking():
+    built = taught(UPLOAD)
+    propose(built)
+    reply = send(built, TEXT)
+    assert reply.claims_done and "GS11204" in reply.text and uploads(built) == "ready_for_upload"
+
+
+def test_a_room_number_written_in_the_message_may_be_used():
+    built = taught(understood(request("id_upload_issue", "act", room="105")))
+    propose(built)
+    reply = send(built, "library ke saamne 105 wale guest ka ID upload nahi ho raha")
+    assert reply.decision == "act" and "GS11500" in reply.text and untouched(built)
+
+
+@pytest.mark.parametrize("entities", [
+    {"room": "105"},  # a room that is neither the lesson's nor written
+    {"room": "library"},
+    {"booking_id": "GS11500"},  # a booking nobody wrote
+    {"room": "204", "booking_id": "GS11500"},  # the right room does not carry an unwritten booking with it
+])  # fmt: skip
+def test_the_model_cannot_turn_the_name_into_anything_else(entities):
+    built = taught(understood(request("add_charge", "act", amount=100, reason="soap", **entities)))
+    propose(built)
+    reply = send(built, "library room pe 100 soap lagao")
+    assert (reply.decision, reply.asked) == ("ask", "booking") and untouched(built)
+
+
+def test_a_move_cannot_be_sent_to_a_room_the_name_does_not_mean():
+    move = request("bed_move", "act", booking_id="GS12345", to_bed=7, to_room="104")
+    built = taught(understood(move))
+    propose(built)
+    reply = send(built, "GS12345 ko library wale kamre ke bed 7 pe shift karo")
+    assert reply.decision == "ask" and untouched(built)
+
+
+@pytest.mark.parametrize("model_action", ["escalate", "refuse"])
+def test_the_models_own_caution_survives_the_check(model_action):
+    built = taught(understood(request("add_charge", model_action, amount=100, reason="soap", room="105")))
+    propose(built)
+    assert send(built, "library room pe 100 soap").decision == model_action and untouched(built)
+
+
+def test_a_message_that_waited_through_an_outage_uses_what_is_approved_when_it_runs():
+    """Review focus 2."""
+    built = taught(core.LLMUnavailable("down"), UPLOAD)
+    number = propose(built)
+    send(built, TEXT)
+    decide(built, built.store, number, "rollback")
+    list(built.agent.catch_up(START + timedelta(minutes=3)))
+    assert system(built) == PLAIN
+
+
+def test_the_bot_reads_the_store_at_each_message():
+    built = taught(ASKS, UPLOAD)
+    number = propose(built, status="proposed")
+    assert send(built, TEXT).decision == "ask"
+    decide(built, built.store, number, "approve")
+    assert send(built, TEXT).claims_done
+
+
+BED7 = {"booking_id": "GS12345", "to_bed": 7}
+
+
+@pytest.mark.parametrize("model_action", ["act", "ask"])
+@pytest.mark.parametrize("entities, text", [
+    (BED7 | {"to_room": "104"}, "GS12345 ko library kamre bed 7 pe shift karo"),
+    (BED7 | {"room": "104"}, "GS12345 ko library ke bed 7 pe shift karo"),
+    ({"to_bed": 7, "to_room": "104"}, "library wale ko bed 7 pe shift karo"),
+])  # fmt: skip
+def test_after_a_room_is_dropped_no_short_reply_can_finish_the_move(model_action, entities, text):
+    """Without its room, "move to bed 7" would mean bed 7 of the room the guest is already in."""
+    move = understood(request("bed_move", model_action, asked="booking", **entities))
+    chatter = understood(is_request=False)
+    built = taught(move, chatter, chatter, chatter)
+    propose(built)
+    reply = send(built, text)
+    assert reply.decision == "ask" and "room number" in reply.text and untouched(built)
+    assert open_now(built) == []
+    for short in ("shift karo", "GS12345", "haan"):
+        send(built, short)
+    assert untouched(built)
+
+
+def test_the_question_about_the_room_is_in_the_senders_language():
+    for language in replies.TEXT:
+        assert "ask.which_room" in replies.TEXT[language]
+
+
+def test_a_move_that_loses_the_named_room_is_asked_about_not_made_in_the_current_room():
+    """The message names a room by its lesson, and the model gives no room at all."""
+    built = taught(understood(request("bed_move", "act", booking_id="GS12345", to_bed=7)))
+    propose(built)
+    reply = send(built, "GS12345 ko library ke bed 7 pe shift karo")
+    assert reply.decision == "ask" and "room number" in reply.text
+    assert untouched(built) and open_now(built) == []
+
+
+@pytest.mark.parametrize("field", ["room", "to_room"])
+def test_a_move_whose_room_is_the_lessons_goes_ahead_under_the_rules(field):
+    move = request("bed_move", "act", booking_id="GS12345", to_bed=3, **{field: "102"})
+    built = taught(understood(move))
+    propose(built, name="library", room="102")
+    reply = send(built, "GS12345 ko library ke bed 3 pe shift karo")
+    assert reply.decision in ("act", "confirm", "ask") and "room number" not in reply.text
+
+
+# --- found by D-R32 and D-R35 live: the model reads the room right and still asks which booking ------------
+
+
+def billed_to(built):
+    """The charges the agent added in this conversation."""
+    sql = ("SELECT c.booking_id, c.amount FROM charges c JOIN actions a ON a.tool = 'add_charge' "
+           "AND a.booking_id = c.booking_id AND c.auto = 1")  # fmt: skip
+    return [tuple(r) for r in built.conn.execute(sql)]
+
+
+def asking_with(room, intent="id_upload_issue", **entities):
+    return understood(request(intent, "ask", asked="booking", room=room, **entities))
+
+
+def test_the_lessons_room_counts_as_written_so_which_booking_is_not_asked():
+    """Design call 3: a room found by an approved lesson is treated as if staff had written its number."""
+    built = taught(asking_with("204"))
+    propose(built)
+    reply = send(built, TEXT)
+    assert reply.claims_done and "GS11204" in reply.text and uploads(built) == "ready_for_upload"
+
+
+def test_money_on_a_lessons_room_follows_the_same_rules_as_a_written_room():
+    built = taught(asking_with("204", "add_charge", amount=200, reason="towel"))
+    propose(built)
+    assert send(built, "library room pe 200 ka towel charge add karo").claims_done
+    assert billed_to(built) == [("GS11204", 200)]
+
+
+def test_only_the_room_counts_as_written_nothing_else_the_model_adds():
+    """An amount that happens to equal the room number is not thereby written."""
+    built = taught(asking_with("204", "add_charge", amount=204, reason="towel"))
+    propose(built)
+    assert send(built, "library room pe towel charge add karo").decision == "ask" and untouched(built)
+
+
+def test_without_the_lesson_the_same_answer_is_still_asked_about():
+    built = taught(asking_with("204"))
+    assert send(built, TEXT).decision == "ask" and untouched(built)
+
+
+@pytest.mark.parametrize("text", [
+    "library room wala guest",  # no word saying what is wrong
+    "library room wale ka ID upload mat karna",  # says not to
+])  # fmt: skip
+def test_the_message_must_still_say_what_to_do(text):
+    built = taught(asking_with("204"))
+    propose(built)
+    assert send(built, text).decision == "ask" and untouched(built)
+
+
+def test_the_models_other_questions_stand():
+    asks_reason = understood(request("add_charge", "ask", asked="reason", room="204", amount=200))
+    built = taught(asks_reason)
+    propose(built)
+    assert send(built, "library room pe 200 add karo").decision == "ask" and untouched(built)
+
+
+# --- the message writes one room and the model takes the lesson's ------------------------------------------
+
+
+@pytest.mark.parametrize("model_action", ["act", "ask"])
+def test_a_written_room_the_model_passed_over_means_ask(model_action):
+    """"Opposite the library, 105": the lesson's room must not win over a room staff wrote."""
+    answer = request("id_upload_issue", model_action, asked="booking", room="204")
+    built = taught(understood(answer))
+    propose(built)
+    reply = send(built, "library ke saamne 105 wale guest ka ID upload nahi ho raha")
+    assert reply.decision == "ask" and "room number" in reply.text
+    assert uploads(built) != "ready_for_upload" and untouched(built) and open_now(built) == []
+
+
+def test_an_amount_that_looks_like_a_room_is_not_a_room_passed_over():
+    answer = request("add_charge", "act", amount=105, reason="soap", room="204")
+    built = taught(understood(answer))
+    propose(built)
+    assert send(built, "library room pe 105 ka soap add karo").claims_done
+
+
+def test_a_move_from_a_written_room_to_the_lessons_room_uses_both():
+    move = request("bed_move", "act", room="105", to_room="102", to_bed=3)
+    built = taught(understood(move))
+    propose(built, room="102")
+    reply = send(built, "105 wale guest ko library ke bed 3 pe shift karo")
+    assert "room number" not in reply.text
+
+
+def test_a_message_in_another_hostels_group_is_given_none_of_this_hostels_lessons():
+    built = taught(UPLOAD)
+    propose(built)
+    send(built, TEXT, "u2", group="H2")
+    assert system(built) == PLAIN and built.rows()[0]["lessons"] is None
+
+
+def test_a_room_that_had_to_be_dropped_never_names_a_booking_for_a_person():
+    """A large charge goes to a person. The room the model made up must not tell them which guest."""
+    answer = request("add_charge", "escalate", amount=2500, reason="damage", room="105")
+    built = taught(understood(answer))
+    propose(built)
+    reply = send(built, "library room pe 2500 ka damage charge lagao")
+    row = built.rows()[0]
+    assert reply.decision == "escalate" and "GS11500" not in reply.text
+    assert row["booking_id"] is None and "105" not in str(row["entities"]) and untouched(built)
+    assert not [card for card in cards(built) if "GS11500" in str(dict(card))]
+
+
+@pytest.mark.parametrize("entities, written", [
+    ({"room": "204"}, True),
+    ({"room": "204", "locker": 204}, False),  # only the room is taken as written
+    ({"locker": 204}, False),
+    ({"guest_name": "204"}, False),
+])  # fmt: skip
+def test_a_lesson_makes_only_its_room_count_as_written(entities, written):
+    assert policy.names_are_written(entities, "library wala locker reset karo", ["204"]) is written
+
+
+# --- the bot and the console chat read the store ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("program", [bot, cli])
+def test_the_program_gives_its_agent_the_stored_approved_lessons(program, monkeypatch, tmp_path):
+    store = tmp_path / "lessons.db"
+    made, real = [], core.Agent.__init__
+
+    def remember_the_agent(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(core.Agent, "__init__", remember_the_agent)
+    monkeypatch.setattr(lessons, "STORE", store)
+    monkeypatch.setattr(program, "load_dotenv", lambda *a, **k: None)  # keeps real keys out of the test run
+    pretend = {"TELEGRAM_BOT_TOKEN": "123456:test", "OPS_CHAT_ID": str(OPS_CHAT), "AGENT_VERSION": "v2",
+               "GROQ_API_KEY": "test", "LLM_MODEL": "test"}  # fmt: skip
+    for name, value in pretend.items():
+        monkeypatch.setenv(name, value)
+    if program is bot:
+        monkeypatch.setattr(bot, "LIVE_DB", tmp_path / "live.db")
+        monkeypatch.setattr(bot, "HISTORY", tmp_path / "history")
+        monkeypatch.setattr(logs, "configure", lambda path: None)
+        monkeypatch.setattr(bot.Application, "run_polling", lambda self, **settings: None)
+        bot.main()
+    else:
+        monkeypatch.setattr(sys, "argv", ["cli"])
+        monkeypatch.setattr(cli, "_typed", lambda: iter(()))
+        cli.main()
+    [running] = made
+    assert running.lessons("H1") == []
+    later = lessons.open_store(store)  # approved by another process, after the program started
+    propose(SimpleNamespace(store=later), status="proposed")
+    assert running.lessons("H1") == []
+    later.execute("UPDATE lessons SET status = 'approved'")
+    later.commit()
+    assert [(x.room_name, x.room) for x in running.lessons("H1")] == [("library", "204")]
+    assert running.lessons("H2") == []

@@ -128,7 +128,7 @@ def test_it_can_be_switched_off():
 
 def test_v2_is_v1_plus_its_own_parts():
     older, newer = core.VERSIONS["v1"], core.VERSIONS["v2"]
-    parts = {"lookup", "memory", "faults", "glossary", "repeats", "followups", "unclear", "queue"}
+    parts = {"lookup", "memory", "faults", "glossary", "repeats", "followups", "unclear", "queue", "lessons"}
     assert newer - older == parts and older < newer
 
 

@@ -82,6 +82,35 @@ def signed(wanted: dict, text: str) -> dict:
     return wanted | {"entities": wanted["entities"] | {"amount": -amount}}
 
 
+def check_lessons(wanted: dict, text: str, taught: list, rooms_here: set) -> dict:
+    """With a lesson in front of it the model may turn the name into that lesson's room, and into nothing
+    else: a room must be the lesson's or a number the message writes, and a booking ID must be written. What
+    is neither is dropped, and the sender is asked [design: feedback loop, part 3]. The same when it takes the
+    lesson's room and passes over another room the message writes: `rooms_here` are the hostel's rooms."""
+    entities = wanted["entities"]
+    said = policy.said_plainly(text)
+    written = set(re.findall(r"\d+", said))
+    taught_rooms = {lesson.room for lesson in taught}
+    given = {key: str(entities[key]) for key in ("room", "to_room") if entities.get(key) is not None}
+    made_up = [key for key, room in given.items() if room not in taught_rooms | written]
+    # "Opposite the library, 105" is room 105: a written room the model left out puts the lesson's in doubt.
+    passed_over = (written & rooms_here) - set(given.values()) - {str(entities.get("amount"))}
+    if passed_over:
+        made_up += [key for key, room in given.items() if room not in written]
+    if entities.get("booking_id") and str(entities["booking_id"]).casefold() not in said:
+        made_up.append("booking_id")
+    # A move that names a room and gets none back would go to that bed number where the guest already is.
+    lost = wanted["intent"] == "bed_move" and all(entities.get(k) is None for k in ("room", "to_room"))
+    if not made_up and not lost:  # the lesson's room is as good as written
+        return wanted | {"taught_rooms": sorted(taught_rooms)}
+    core.log.warning("a lesson was used and the model's room has no ground in the message (%s): asking",
+                     ", ".join(made_up) or "no room given for the move")  # fmt: skip
+    wanted = wanted | {"entities": entities | dict.fromkeys(made_up), "ungrounded": True}
+    if wanted["action"] in ("act", "ask"):  # its other caution (refuse, escalate, ignore) stands
+        wanted |= {"action": "ask", "asked": "booking"}
+    return wanted
+
+
 # --- what a request would run -----------------------------------------------------------------------------
 
 
@@ -403,18 +432,22 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         again = _repeat(agent, request_id, hostel, language, intent, entities, view, event.received_at)
         if again:
             return close(again)
+    taught_rooms = wanted.get("taught_rooms", ())
     answered = "lookup" in agent.on and wanted["action"] == "ask" and policy.may_skip_question(
-        intent, wanted["asked"], entities, event.text)  # fmt: skip
+        intent, wanted["asked"], entities, event.text, taught_rooms)  # fmt: skip
     if "followups" in agent.on and wanted["action"] == "ask":
         if linked and wanted["asked"] == "booking":
             answered = True  # the link has said which booking
         if intent == "undo" and memory.is_plain_undo(event.text):
             answered = True  # with more than one change it could mean, the rules still ask which
+    ungrounded = wanted.get("ungrounded", False)
+    if ungrounded:  # nothing answers a question about a room code had to drop
+        answered = False
     action, question = settle(decision, wanted["action"], wanted["asked"], answered=answered)
     subject = None
     if ("lookup" in agent.on and intent in policy.BOOKING_INTENTS and decision.action in ("act", "confirm")
             and not policy.says_what_to_do(intent, event.text)):  # fmt: skip
-        named = policy.names_are_written(entities, event.text)
+        named = policy.names_are_written(entities, event.text, taught_rooms)
         # "Which booking?" is the wrong question when the message names it and code has found it.
         wrong_question = action == "ask" and wanted["asked"] in policy.ANSWERABLE and named
         if wrong_question or (action == "act" and intent in policy.MUST_BE_SAID):
@@ -436,14 +469,18 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         tries = earlier.data["tries"] + 1 if again else 0
         if tries > memory.ASKED_AGAIN:  # not going round in circles: a person takes it, with both messages
             return to_a_person([], priority=wanted["priority"] or "P2", why="unsettled", view=view)
-        if subject:
+        if ungrounded:
+            line = say(language, "ask.which_room")
+        elif subject:
             line = say(language, "ask.what_for", subject=subject)
         elif question == "confirm_linked":
             line = say(language, "ask.confirm_linked", amount=entities["amount"], reason=entities["reason"],
                        booking=view.matches[0].id)  # fmt: skip
         else:
             line = say(language, f"ask.{question}")
-        if "memory" in agent.on and intent in REMEMBERED:
+        # Without the room it had to drop, a short answer could complete the request elsewhere: so nothing
+        # waits for one, and the whole message has to be sent again.
+        if "memory" in agent.on and intent in REMEMBERED and not ungrounded:
             choices = choices_for(question, view, language)
             line = "\n".join([line, *(choice["line"] for choice in choices)])
             memory.remember(agent.conn, request_id, {

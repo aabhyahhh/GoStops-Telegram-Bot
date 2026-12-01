@@ -426,6 +426,9 @@ def run_case(case: dict, make_agent, llm) -> dict:
     model = faults.flaky_llm(llm, case["faults"]) if llm else None
     extra = (case,) if getattr(make_agent, "sees_the_case", False) else ()
     agent = make_agent(conn, toolbox, model, *extra)
+    if listed := case.get("lessons"):
+        approved = [lessons.as_approved(n, case["hostel"], x) for n, x in enumerate(listed, start=1)]
+        agent.lessons = lambda hostel: approved if hostel == case["hostel"] else []
     clock = datetime.fromisoformat(case.get("clock", DEFAULT_CLOCK))
     previous, updates = None, 0
     asked_in = None  # the message the agent last asked about: a "reply" turn replies to it

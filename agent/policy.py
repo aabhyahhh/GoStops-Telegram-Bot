@@ -264,24 +264,28 @@ ANSWERABLE = ("booking", "from_bed")  # questions code may be able to answer fro
 def _named(entities) -> list:
     """What the lookup rests on: the booking ID if there is one, else the room, name and locker given."""
     if entities.get("booking_id"):
-        return [entities["booking_id"]]
-    return [entities[k] for k in ("room", "guest_name", "locker") if entities.get(k) is not None]
+        return [("booking_id", entities["booking_id"])]
+    return [(k, entities[k]) for k in ("room", "guest_name", "locker") if entities.get(k) is not None]
 
 
-def names_are_written(entities, text: str) -> bool:
-    """Whether the message itself holds everything that picks out the booking."""
+def names_are_written(entities, text: str, taught_rooms=()) -> bool:
+    """Whether the message itself holds everything that picks out the booking. A room that an approved lesson
+    gives for a name the message uses counts as written (design: feedback loop, call 3); nothing else does."""
     said, names = said_plainly(text), _named(entities)
-    return bool(names) and all(_has(said, value) for value in names)
+    return bool(names) and all(
+        _has(said, value) or (key == "room" and str(value) in taught_rooms) for key, value in names)
 
 
-def may_skip_question(intent: str, asked: str | None, entities: dict, text: str) -> bool:
+def may_skip_question(intent: str, asked: str | None, entities: dict, text: str, taught_rooms=()) -> bool:
     """Whether the model's "which booking?" or "which bed are they on?" may be set aside.
 
     Only if the message says what to do, does not say not to, and everything the lookup and the change rest
     on is written in it, so nothing the model made up can be acted on. The rules still decide what happens:
     they ask when a detail is missing or more than one booking fits, and approvals are unchanged.
     """
-    if asked not in ANSWERABLE or not says_what_to_do(intent, text) or not names_are_written(entities, text):
+    if asked not in ANSWERABLE or not says_what_to_do(intent, text):
+        return False
+    if not names_are_written(entities, text, taught_rooms):
         return False
     needed = {"add_charge": ("amount",), "bed_move": ("to_bed", "to_room")}.get(intent, ())
     said = said_plainly(text)

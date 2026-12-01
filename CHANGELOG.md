@@ -23,7 +23,26 @@ went wrong (a 👎, an undo, a reversal) or that ended in a question or with a p
 letters that the agent does not already read as something else ("library" can be one; "library room" cannot,
 because "room" already means something), must be in that message, and may not be a guest's name. The line the
 model gets is built from the name and room number alone. Lessons live in their own database
-(`gostops-lessons.db`), so they outlive the mock world. Nothing uses them yet.
+(`gostops-lessons.db`), so they outlive the mock world.
+
+### How a lesson is used
+
+Cases D-R32 to D-R36 were written first. Only an approved lesson is used, only by v2 (switch `lessons`), only in
+its own hostel and only on a message that uses the name; that message's prompt gets one extra block. Every other
+prompt is byte for byte what it was, so the saved answers of R0 to R3 still apply. Code checks the model's answer.
+On the live model D-R32 to D-R36 pass 3 of 3 on v2; v1 fails D-R32 and D-R35, which need a lesson.
+
+Three faults were found and fixed while building it:
+
+- **The line worked and nothing happened** (D-R32, D-R35 live): the model returned room 204 and still asked which
+  booking. The rule that sets that question aside wants the room written in the message. An approved lesson's room
+  now counts as written; nothing else does.
+- **Dropping a bad room moved the guest** (found by a test): without the room, "move to bed 7" means bed 7 of the
+  room the guest is in. When code drops anything, or a move comes back with no room, it asks for the whole message
+  again and keeps no open question.
+- **The lesson's room could beat a written one** (found reading the code; no saved answer did it): in "library ke
+  saamne 105 wale guest", an answer of 204 would have passed the check. A hostel room that is written and left out
+  of the answer now means ask.
 
 ## v2: understanding and conversation (R3), 1 Dec
 

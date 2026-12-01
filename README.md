@@ -112,6 +112,25 @@ the bill has not changed meanwhile. If it lowered the charge, it points to `undo
 Limits: the phrases are roman Hinglish only, and English staff must answer that question with `haan` or `nahi`
 (no dev or regression case shows an English "yes", and every word the agent reads has to come from one).
 
+## Teach it a room's name (v2)
+
+Staff may call a room by a name the agent cannot know, such as "library". An approver can teach it. The example
+uses the mock approver `a1` and room 204; `7` is the request number printed in the bot's log (`req #7`).
+
+```sh
+.venv/bin/python -m agent.lessons correct 7 --room-name library --room 204 --by a1
+.venv/bin/python -m agent.lessons list
+.venv/bin/python -m agent.lessons approve 1 --by a1      # used from the next message
+.venv/bin/python -m agent.lessons rollback 1 --by a1     # not used from the next message
+```
+
+`correct` reads the running Telegram bot's log; `--log FILE` names an earlier one (`logs/history/`). The console
+chat keeps no log to correct, but it does use approved lessons. `correct` is refused unless something besides the
+agent says the request went wrong, or it ended in a question or with a person. The name must be in that message,
+and may not contain a word the agent already reads: "library" is accepted, "library room" is not. If the agent
+cannot be sure which room a message means, it asks for the whole message again with the room number. The rules are
+in [SPEC.md](SPEC.md), section 12a.
+
 ## Run the Telegram bot
 
 1. Create a bot with @BotFather. Turn **privacy mode off** (`/setprivacy`, then Disable) so it can read group

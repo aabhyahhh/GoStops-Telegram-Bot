@@ -326,6 +326,28 @@ escalation caused by a failed tool carries the tier of the action that failed; a
 message is judged by its normal outcome. Dropping an open question on request ("cancel that request") = `act` (a short
 confirmation, no change). A redelivered update is not a turn the agent decides on [filled].
 
+## 12a. Lessons [design: feedback loop, 1 Dec]
+
+A lesson is one fact: **a name this hostel's staff use for a room**. It is the only thing the agent learns.
+
+| Step | Who | What code enforces |
+|---|---|---|
+| Correct | an approver, `python -m agent.lessons correct` | the request is from their hostel and was not simply counted right: a 👎, an undo, a reversal, a question or a person; the room exists; the name is 1 to 3 words of letters, 3 to 30 characters, in that message, not a guest's name and not a word the agent already reads; no other open lesson for the name |
+| Approve, reject, roll back | an approver | only approved lessons are ever read, again at each message |
+| Use | v2 only, switch `lessons` | only on a message in that hostel's group that uses the name, as whole words |
+
+- Corrections and approvals are typed commands. Nothing said in a chat creates or approves a lesson, and the line
+  the model is given is built from the checked name and room number alone.
+- With no approved lesson for a message, the prompt is exactly the one without this feature.
+- **The check on the answer.** A room must be the lesson's or a number written in the message; a booking ID must be
+  written. The agent asks instead when either is not so, when a bed move comes back with no room, or when the
+  answer takes the lesson's room and leaves out another of the hostel's rooms that the message writes (its amount
+  aside). It then asks for the whole message again and keeps no open question. A more careful answer of the model's
+  (a person, a refusal, ignore) stands.
+- **After the check**, the lesson's room counts as written for the rule of section 5 that sets aside "which
+  booking?": an approver has confirmed the name. The same rules, limits and read-back apply as for any room number.
+  The reply names the booking.
+
 ## 13. Error taxonomy
 
 Each failed case gets exactly one label. (The label `T1` here means "tool bug"; it is unrelated to tier T1.)

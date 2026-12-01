@@ -11,7 +11,7 @@ from datetime import datetime
 
 from dotenv import load_dotenv
 
-from agent import buttons, core, db, logs
+from agent import buttons, core, db, lessons, logs
 from mock import faults, seed
 
 HELP = ("Type a message as you would in the hostel group. Commands: /forward TEXT, /yes, /approve N, "
@@ -115,6 +115,8 @@ def main() -> None:
         agent = core.Agent(conn, toolbox, core.groq_llm(os.environ), os.environ.get("AGENT_VERSION") or "v0")
     except (core.ConfigError, ValueError) as error:
         sys.exit(str(error))
+    taught = lessons.open_store(lessons.STORE)
+    agent.lessons = lambda hostel: lessons.approved(taught, hostel)
     print(f"{seed.HOSTELS[args.hostel]} (mock data, fresh each run). You are {args.role}. "
           f"Agent {agent.version}.\n{HELP}", flush=True)  # fmt: skip
     chat(_typed(), sys.stdout, conn, agent, toolbox, hostel=args.hostel, sender=sender,

@@ -15,7 +15,7 @@ from dataclasses import dataclass, fields
 from datetime import datetime
 from pathlib import Path
 
-from agent import db, followups, gate, memory, policy, signals
+from agent import core, db, followups, gate, memory, policy, signals
 
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_LOG = ROOT / "gostops-live.db"
@@ -54,9 +54,14 @@ class Lesson:
     decided_at: str | None = None
 
 
+def as_approved(number: int, hostel: str, written: dict) -> Lesson:
+    """An approved lesson as an eval case writes it: its room name and room."""
+    return Lesson(number, hostel, written["room_name"], written["room"], "approved", "case", 0, "case", "")
+
+
 def line(lesson: Lesson) -> str:
     """The one sentence the model is given."""
-    return f'- "{lesson.room_name}" is the name of room {lesson.room}.'
+    return core.lesson_line(lesson)
 
 
 def open_store(path) -> "db.sqlite3.Connection":

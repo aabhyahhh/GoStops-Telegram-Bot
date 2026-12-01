@@ -289,10 +289,24 @@ def understanding_schema() -> dict:
     })  # fmt: skip
 
 
-def system_prompt(version: str = "v0") -> str:
+# What stands before a lesson's lines, when a message uses a name an approver has taught.
+LESSONS_HEADER = (
+    "This hostel's own names for rooms. Copy the number into room only when the message uses the name:"
+)
+
+
+def lesson_line(lesson) -> str:
+    """The one sentence a lesson adds, built from its checked name and room number alone."""
+    return f'- "{lesson.room_name}" is the name of room {lesson.room}.'
+
+
+def system_prompt(version: str = "v0", used=()) -> str:
     """The same text for v0 and v1, so v1 can replay v0's recordings and only the code differs (D11). "v2" is
     that text with a few lines added on how to read staff messages."""
     template = (PROMPTS / ("v2.md" if version == "v2" else "v0.md")).read_text()
+    if used:  # only then: with no lesson the text is exactly as it was
+        block = "\n".join([LESSONS_HEADER, *map(lesson_line, used)]) + "\n\n"
+        template = template.replace("Tools:\n", block + "Tools:\n", 1)
     intents = "\n".join(f"  {name}: {description}" for name, description in INTENTS.items())
     listed = "\n".join(f"- {s['name']}({', '.join(s['args'])}): {s['description']}" for s in tool_schemas())
     return template.replace("{intents}", intents).replace("{tools}", listed)
@@ -314,7 +328,7 @@ def today(now: datetime):
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
 V1 = frozenset({"verify", "gate", "once"})
-V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats", "followups", "unclear", "queue"}
+V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats", "followups", "unclear", "queue", "lessons"}
 VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V2}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
@@ -407,6 +421,8 @@ class Agent:
         if unknown := set(without) - PARTS:
             raise ValueError(f"no part called {', '.join(sorted(unknown))}; there is: {', '.join(PARTS)}")
         self.conn, self.toolbox, self.llm, self.version = conn, toolbox, llm, version
+        # hostel -> its approved lessons (agent/lessons.py). The bot and CLI read their store here.
+        self.lessons = lambda hostel: []
         self.on = VERSIONS[version] - set(without)
 
     def handle(self, event: Event, *, saved: int | None = None) -> Reply | None:
@@ -505,8 +521,12 @@ class Agent:
             return outage.hold(self, event, row, unread, started)
         user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
                            devanagari=devanagari, message=event.text)  # fmt: skip
+        taught = self._lessons_for(event)
+        if taught:
+            row["lessons"] = [lesson.id for lesson in taught]
+            log.info("[u%s] using approved lesson(s) %s", tag, row["lessons"])
         try:
-            prompt = system_prompt("v2" if "glossary" in self.on else "v0")
+            prompt = system_prompt("v2" if "glossary" in self.on else "v0", taught)
             found = understand(self.llm, prompt, user, understanding_schema())
         except MalformedOutput as failure:
             alarm = alarm or (gated and gate.unreadable_but_urgent(event.text, failure.raw))
@@ -535,6 +555,11 @@ class Agent:
             wanted = gate.requests_to_serve(found, event.text)
             if "lookup" in self.on:
                 wanted = [gate.signed(r, event.text) for r in wanted]
+            if taught:
+                listed = self.conn.execute(
+                    "SELECT number FROM rooms WHERE hostel_id = ?", (event.group_hostel,))  # fmt: skip
+                here = {str(number) for (number,) in listed}
+                wanted = [gate.check_lessons(r, event.text, taught, here) for r in wanted]
         else:
             wanted = found["requests"] if found["is_request"] else []
         safety = any(r["intent"] == "safety_event" for r in wanted)
@@ -566,6 +591,14 @@ class Agent:
                      for position, r in enumerate(wanted)]  # fmt: skip
             return combine(parts, once_each="memory" in self.on)
         return combine([self._serve(event, sender, row, language, r, started) for r in wanted])
+
+    def _lessons_for(self, event) -> list:
+        """This hostel's approved lessons whose name the message uses. Asked for at each message, so that an
+        approval or a rollback holds from the next one."""
+        if "lessons" not in self.on or event.chat != "hostel":
+            return []
+        approved = self.lessons(event.group_hostel)
+        return [lesson for lesson in approved if policy.names_in(event.text, lesson.room_name)]
 
     def _spoken(self, event, sender, devanagari: bool) -> str:
         """The language for a reply to something the model has not read: Devanagari if the message is in it,

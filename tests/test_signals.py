@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from agent import bot, buttons, db, logs, signals
+from agent import bot, buttons, db, lessons, logs, signals
 from mock import admin, seed
 from tests.chat import OPS_CHAT, clock
 from tests.test_approvals import tap
@@ -262,6 +262,7 @@ def test_starting_the_bot_keeps_the_old_log(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "HISTORY", history)
     monkeypatch.setattr(bot, "load_dotenv", lambda *a, **k: None)  # keeps real keys out of the test run
     monkeypatch.setattr(logs, "configure", lambda path: None)
+    monkeypatch.setattr(lessons, "STORE", tmp_path / "lessons.db")
     monkeypatch.setattr(bot.Application, "run_polling", lambda self, **settings: None)
     pretend = {"TELEGRAM_BOT_TOKEN": "123456:test", "OPS_CHAT_ID": str(OPS_CHAT), "AGENT_VERSION": "v2",
                "GROQ_API_KEY": "test", "LLM_MODEL": "test"}  # fmt: skip
