@@ -201,6 +201,11 @@ An escalation past its deadline raises a developer alert.
 
 - A pending question belongs to the chat and request. Any known staff member of the same hostel may answer; an
   answer from a user of another hostel is ignored (for such answers this overrides rule 5 of section 5) [filled].
+- A **bare number** (nothing but a number, with at most "Rs" or "rupees") answers only if it comes from the person
+  who asked, or from someone who uses Telegram's Reply on that question or taps its button [gate D36]. Otherwise
+  it is read as a new message.
+- A question stays open for 30 minutes. Code reads the answer, adds it to the request and runs the same rules,
+  with whoever answered as the one acting [gate D36].
 - "ek min" / "wait": do nothing. "cancel that request": drop it and confirm briefly.
 - A bare "haan" with two questions pending: ask which one.
 - A correction after an action ("8 chahiye, 7 nahi") is a new linked request, not a duplicate.
@@ -430,3 +435,4 @@ multi-guest edits, more than 3 hostels in the mock world.
 | D33 | Two same-amount charges with plainly different reasons are not one charge applied twice (M2a) |
 | D34 | When the model and the rule table disagree, the more careful one wins |
 | D35 | The model's which-booking and which-bed questions are set aside when the message answers them; a locker reset must be asked for |
+| D36 | Code reads answers to questions; a bare number counts only from the asker, or through Reply or a button |

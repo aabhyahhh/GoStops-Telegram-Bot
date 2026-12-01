@@ -1,6 +1,6 @@
 # Design: conversation memory (v2, part 2)
 
-30 Nov 2026. **Status: waiting for the owner's approval. Nothing is built yet.**
+30 Nov 2026. **Status: approved by the owner on 1 Dec, with the stricter rule for bare numbers (below).**
 
 ## Intent
 
@@ -64,6 +64,11 @@ The charge reason is the one free text, so there the model's usual call is also 
 who answered** as the one acting. So an answer can lead to a change, an approval card, a refusal or the next
 question. A locker is still reset only if the question's or the answer's message asks for it.
 
+**A bare number** [gate D36, the owner's rule] is a message that is nothing but a number, with at most "Rs" or
+"rupees": "150", "2", "Rs 150". It answers a question only if it comes **from the person who asked**, or **from
+anyone who uses Telegram's Reply** on that question (or taps its button). Replying never widens who may answer:
+it is still only known staff of that hostel. A colleague's bare "150" typed normally is read as a new message.
+
 **Language.** The reply to an answer is in the question's language, since "150" or "GS20418" shows none. An
 answer written in Devanagari is replied to in Devanagari.
 
@@ -103,8 +108,9 @@ the same rules as a typed answer.
 
 - The word lists come from a small set of dev replies, so unseen wording will work less often than on dev cases.
   It then does nothing risky, but staff must say it another way.
-- Any staff member of the hostel may answer (SPEC section 8). A bare number typed for another purpose while an
-  amount is asked would be taken as the amount. Charges up to Rs 500 would then be added, with Undo.
+- Any staff member of the hostel may answer (SPEC section 8). With D36 a colleague's bare number no longer
+  answers unless it is a Reply. What remains: the asker's own bare number typed for another purpose, within 30
+  minutes, would be taken as the answer; a charge up to Rs 500 could then be added, with Undo.
 
 ## Order of work
 
