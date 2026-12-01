@@ -314,7 +314,7 @@ def today(now: datetime):
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
 V1 = frozenset({"verify", "gate", "once"})
-V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats"}
+V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats", "followups"}
 VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V2}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
@@ -392,7 +392,9 @@ class Agent:
     when the message answers it, and a locker is not reset unless the message asks for it. And "memory": an
     answer to the agent's question is read by code (agent/memory.py) and the request runs again. "glossary":
     its own prompt, with lines on how to read staff messages. "repeats": the same thing asked again makes no
-    second card and no second change.
+    second card and no second change. "followups": a message that points back is linked to the sender's last
+    booking (a charge on it is asked about first), "it still does not work" is not fixed the same way again,
+    and a plain "undo" with one possible change is carried out.
     """
 
     def __init__(self, conn, toolbox, llm, version: str = "v0", *, without=()):
@@ -494,7 +496,8 @@ class Agent:
         if "gate" in self.on:
             from agent import gate
 
-            parts = [gate.serve(self, event, sender, row, language, r, started, position)
+            parts = [gate.serve(self, event, sender, row, language, r, started, position,
+                                alone=len(wanted) == 1)
                      for position, r in enumerate(wanted)]  # fmt: skip
             return combine(parts, once_each="memory" in self.on)
         return combine([self._serve(event, sender, row, language, r, started) for r in wanted])

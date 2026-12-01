@@ -164,6 +164,54 @@ def written_as_negative(amount, text: str) -> bool:
     return re.search(rf"(?<!\w)[-−](?:rs\.?\s?|₹\s?)?{amount}(?!\d)", said) is not None
 
 
+# --- when a message points back to an earlier request [design 1 Dec, part 2] -------------------------------
+# The phrases, each with the dev case it was taken from (a test checks this). All of a kind's must be there.
+# Checked in this order: the first kind that fits is the one meant.
+LINK_PHRASES = {
+    "still": {"abhi bhi": "F2"},
+    "same_booking": {"usi booking": "H5"},
+    "correction": {"sorry": "D5", "chahiye tha": "D5"},
+    "and_also": {"aur": "H5", "bhi": "H5"},  # and "aur" has to open the message
+}
+LINKABLE = {
+    "still": {  # something that was tried, or that a person was asked to do
+        "locker_reset", "id_upload_issue", "payment_stuck", "checkin_diagnose", "early_checkin_approve",
+    },
+    "same_booking": BOOKING_INTENTS,
+    "correction": {"bed_move"},  # a corrected charge would be a second one
+    "and_also": {"add_charge"},
+}
+
+
+def pointing_back(text: str) -> str | None:
+    """How the message points back to something earlier, if it does."""
+    said = " ".join(said_plainly(text).split())
+    for kind, phrases in LINK_PHRASES.items():
+        if all(re.search(word_pattern(phrase), said) for phrase in phrases):
+            if kind != "and_also" or re.match(r"\W*aur(?![a-z])", said):
+                return kind
+    return None
+
+
+def may_link(kind: str, intent: str, entities: dict, text: str) -> bool:
+    """Whether the sender's earlier booking may be taken for this message: only if nothing in it could mean
+    another one. Every number written must be one the request explains, so a room or bed the model missed
+    blocks the link."""
+    if intent not in LINKABLE.get(kind, ()):
+        return False
+    if any(entities.get(k) is not None for k in ("booking_id", "room", "guest_name", "locker")):
+        return False
+    said = said_plainly(text)
+    if SAFETY_WORDS.search(text) or any(re.search(word_pattern(w), said) for w in NOT_TO_BE_DONE):
+        return False
+    unexplained = [str(entities[k]) for k in ("amount", "to_bed", "from_bed") if entities.get(k) is not None]
+    for written in re.findall(r"\w*\d\w*", re.sub(r"(?<=\d),(?=\d)", "", said)):
+        if written not in unexplained:
+            return False
+        unexplained.remove(written)  # each explains one number, once
+    return True
+
+
 ANSWERABLE = ("booking", "from_bed")  # questions code may be able to answer from the booking
 
 

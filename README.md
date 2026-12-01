@@ -71,7 +71,15 @@ The mock data starts fresh on every run. With `v2` you can answer the agent's qu
 with the team; within 10 minutes of a change you are told it is already done, after the booking is read again. The
 details have to match (amount and reason, bed, locker, or room and reason). A safety report is raised every time.
 
-It does not yet join a follow-up about a change already made, such as a correction or "still not working".
+**Follow-ups.** These four phrases point back to your own last booking from the past 30 minutes: `usi booking`,
+`aur … bhi` (charges), `sorry … chahiye tha` (bed moves) and `abhi bhi` (something already tried). It is not
+linked if the message names a booking, room, guest or locker, or has a number the request does not explain; then
+you are asked which booking. A charge on a linked booking is always asked about first (`haan` / `nahi`).
+"Abhi bhi nahi khul raha" after a reset does not reset again: it goes to a person. A plain `undo` works when you
+have exactly one change to undo.
+
+Limits: the phrases are roman Hinglish only, and English staff must answer that question with `haan` or `nahi`
+(no dev or regression case shows an English "yes", and every word the agent reads has to come from one).
 
 ## Run the Telegram bot
 

@@ -300,9 +300,51 @@ def pick(agent, request_id: int, number: int, staff_id: str, now: datetime):
     return event, carry_on(agent, event, staff_id, new_row, False, pairs, time.monotonic())
 
 
-def serve(agent, event, sender, row, language, wanted, started, position=0, earlier=None):
+def _link(agent, event, sender, wanted) -> followups.Source | None:
+    """The sender's own earlier request this message points back to, if the rules let its booking be used."""
+    kind = policy.pointing_back(event.text)
+    if kind is None:
+        return None
+    hostel, now = event.group_hostel, event.received_at
+    found = followups.source(agent.conn, hostel, event.chat_id, sender, event.update_id, now)
+    if found is None:
+        return None
+    # "It still does not work" may not say what "it" is, and the model then calls it "other".
+    vague = kind == "still" and wanted["intent"] == "other"
+    intent = found.intent if vague else wanted["intent"]
+    if not policy.may_link(kind, intent, wanted["entities"], event.text):
+        return None
+    other_kind = kind == "still" and found.intent != intent  # "still" is about the same kind of problem
+    if other_kind or followups.names_a_guest(agent.conn, hostel, event.text):
+        return None
+    # A vague one is only ever taken as "the fix did not hold", which changes nothing: so a fix must exist.
+    if vague and not followups.fix_tried(agent.conn, hostel, intent, found.booking_id, tools.LARGEST_NUMBER,
+                                         now):  # fmt: skip
+        return None
+    return found
+
+
+def _filled(linked: followups.Source, wanted: dict) -> dict:
+    """What a link adds to the request: the booking, and for "the locker still won't open", which locker."""
+    filled = {"booking_id": linked.booking_id}
+    same_locker = wanted["intent"] == linked.intent == "locker_reset"
+    if same_locker and linked.entities.get("locker") is not None:
+        filled["locker"] = linked.entities["locker"]
+    return filled
+
+
+def serve(agent, event, sender, row, language, wanted, started, position=0, earlier=None, alone=True):
     """One request under the gate: read what is needed, decide, and only then do. `earlier` is the question
-    this message answered, if it answered one."""
+    this message answered, if it answered one; `alone`, whether the message held only this request."""
+    linked = None
+    if "followups" in agent.on and alone and earlier is None:
+        linked = _link(agent, event, sender, wanted)
+    if linked:
+        if wanted["intent"] == "other":
+            wanted = wanted | {"intent": linked.intent}
+        wanted = wanted | {"entities": wanted["entities"] | _filled(linked, wanted)}
+    carried = bool(earlier and earlier.data.get("linked"))  # answering about a booking taken by a link
+    marked = {"linked": True} if linked or carried else {}
     if "memory" in agent.on and earlier is None:
         memory.supersede(agent.conn, event.group_hostel, event.chat_id, sender, wanted["intent"],
                          event.message_id, event.received_at)  # fmt: skip
@@ -310,14 +352,20 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
     intent, hostel = wanted["intent"], event.group_hostel
     entities = wanted["entities"] | {"confidence": wanted["confidence"]}
     actor = actor_for(agent.conn, sender)
+    if linked:
+        core.log.info("req #%s points back: booking %s taken from req #%s", request_id, linked.booking_id,
+                      linked.request_id)  # fmt: skip
 
     def close(reply, outcome=None):
+        if linked and reply.text:  # whoever reads it must see which booking was taken
+            named = say(language, "linked.from", booking=linked.booking_id)
+            reply = replace(reply, text=f"{named}\n{reply.text}")
         if reply.tier:
             db.update(agent.conn, "requests", request_id, tier=reply.tier)
         return agent._close(request_id, reply, started, outcome)
 
     def to_a_person(lines, *, priority, why, tier=None, cause=None, planned=None, view=None, done=False):
-        snapshot = snapshot_of(why, planned, view)
+        snapshot = snapshot_of(why, planned, view) | marked
         agent._escalate(request_id, event, intent, wanted["entities"], priority,
                         tool=planned["tool"] if planned else None, tier=tier, snapshot=snapshot)  # fmt: skip
         lines = [*lines, say(language, "escalated.safety" if why == "safety" else "escalated")]
@@ -336,12 +384,26 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
     decision = policy.decide(intent, entities, actor, view)
     if decision.flags:
         db.update(agent.conn, "requests", request_id, flags=sorted(decision.flags))
+    if "followups" in agent.on and _says_still(event.text, wanted, decision, view):
+        tried = followups.fix_tried(agent.conn, hostel, intent, view.matches[0].id, request_id,
+                                    event.received_at)  # fmt: skip
+        if tried and tried.state == "open":
+            return close(core.Reply("escalate", None, say(language, "repeat.open"), priority=tried.priority))
+        if tried:  # the fix did not hold: it is not tried again (SPEC section 7)
+            state = replies.why(language, cause_of(intent, entities, view) or "no_fault")
+            line = say(language, "still.again", booking=view.matches[0].id, state=state)
+            return to_a_person([line], priority=_urgency(intent, wanted), why="still_failing", view=view)
     if "repeats" in agent.on and _may_be_a_repeat(wanted, decision):
         again = _repeat(agent, request_id, hostel, language, intent, entities, view, event.received_at)
         if again:
             return close(again)
     answered = "lookup" in agent.on and wanted["action"] == "ask" and policy.may_skip_question(
         intent, wanted["asked"], entities, event.text)  # fmt: skip
+    if "followups" in agent.on and wanted["action"] == "ask":
+        if linked and wanted["asked"] == "booking":
+            answered = True  # the link has said which booking
+        if intent == "undo" and memory.is_plain_undo(event.text):
+            answered = True  # with more than one change it could mean, the rules still ask which
     action, question = settle(decision, wanted["action"], wanted["asked"], answered=answered)
     subject = None
     if ("lookup" in agent.on and intent in policy.BOOKING_INTENTS and decision.action in ("act", "confirm")
@@ -352,6 +414,10 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         if wrong_question or (action == "act" and intent in policy.MUST_BE_SAID):
             action, question = "ask", "unclear"
             subject = _subject(language, intent, entities, view) if named else None
+    # Money on a booking nobody named in the message is never added without asking, even one question later.
+    owed = linked or (carried and earlier.data["asked"] not in ("confirm_linked", "confirm_repeat"))
+    if owed and intent == "add_charge" and action == "act":
+        action, question = "ask", "confirm_linked"
     if answered and action != "ask":
         core.log.info("req #%s the model asked %s; the message answers it", request_id, wanted["asked"])
     tier = decision.tier if action == decision.action else None
@@ -364,7 +430,13 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         tries = earlier.data["tries"] + 1 if again else 0
         if tries > memory.ASKED_AGAIN:  # not going round in circles: a person takes it, with both messages
             return to_a_person([], priority=wanted["priority"] or "P2", why="unsettled", view=view)
-        line = say(language, "ask.what_for", subject=subject) if subject else say(language, f"ask.{question}")
+        if subject:
+            line = say(language, "ask.what_for", subject=subject)
+        elif question == "confirm_linked":
+            line = say(language, "ask.confirm_linked", amount=entities["amount"], reason=entities["reason"],
+                       booking=view.matches[0].id)  # fmt: skip
+        else:
+            line = say(language, f"ask.{question}")
         if "memory" in agent.on and intent in REMEMBERED:
             choices = choices_for(question, view, language)
             line = "\n".join([line, *(choice["line"] for choice in choices)])
@@ -373,7 +445,7 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
                 "by": sender, "language": language, "text": event.text,
                 "at": event.received_at.isoformat(), "ids": [event.message_id], "choices": choices,
                 "tries": tries,
-                "turns": row["turns"]})
+                "turns": row["turns"]} | marked)
         return close(core.Reply("ask", tier, line, asked=question))
 
     cause = None if decision.reason == "guest_hold" else cause_of(intent, entities, view)
@@ -399,7 +471,7 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
     if action == "confirm":
         agent._escalate(request_id, event, intent, wanted["entities"], decision.priority,
                         tool=planned["tool"], tier=decision.tier,
-                        snapshot=snapshot_of(decision.reason, planned, view))  # fmt: skip
+                        snapshot=snapshot_of(decision.reason, planned, view) | marked)  # fmt: skip
         return close(core.Reply("confirm", tier, say(language, "needs_approval"),
                                 priority=decision.priority, cause=cause), outcome="escalated")  # fmt: skip
 
@@ -429,6 +501,15 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         return to_a_person([line], priority=policy.PRIORITY["id_foreign_rejected"], cause=found,
                            why="id_foreign_rejected")  # fmt: skip
     return close(core.Reply("act", tier, line, cause=found, claims_done=done))
+
+
+def _says_still(text: str, wanted: dict, decision: policy.Decision, view: policy.View) -> bool:
+    """"It still does not work", about one booking, with nothing that has to come first."""
+    if policy.pointing_back(text) != "still" or wanted["intent"] not in policy.LINKABLE["still"]:
+        return False
+    if wanted["action"] in ("refuse", "ignore") or decision.action in ("refuse", "ignore"):
+        return False
+    return decision.reason != "safety" and len(view.matches) == 1
 
 
 def _may_be_a_repeat(wanted: dict, decision: policy.Decision) -> bool:

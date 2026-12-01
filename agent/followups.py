@@ -1,4 +1,5 @@
-"""What links a message to an earlier one: so far, the same thing asked again (SPEC section 7).
+"""What links a message to an earlier one: the same thing asked again (SPEC section 7), and a message that
+points back to the sender's own last booking [design 1 Dec, part 2].
 
 Only reading happens here. What a repeat leads to is decided in agent/gate.py, under agent/policy.py.
 """
@@ -8,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
 
-from agent import policy
+from agent import memory, policy
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,68 @@ class Earlier:
     state: str  # "open": a card is waiting for a person; "done": a change was made minutes ago
     priority: str | None = None
     action: SimpleNamespace | None = None  # the change: `.tool` and `.result`
+
+
+@dataclass(frozen=True)
+class Source:
+    """The earlier request a message points back to."""
+
+    request_id: int
+    intent: str
+    entities: dict
+    booking_id: str
+
+
+def _minutes(moment: str, now: datetime) -> float:
+    return (now - datetime.fromisoformat(moment)).total_seconds() / 60
+
+
+def names_a_guest(conn, hostel: str, text: str) -> bool:
+    """Whether any word is the first name of one of this hostel's guests, however short."""
+    rows = conn.execute("SELECT g.name FROM guests g JOIN bookings b ON b.guest_id = g.id "
+                        "WHERE b.hostel_id = ?", (hostel,))  # fmt: skip
+    first = {words[0] for row in rows if (words := memory.words_of(row["name"]))}
+    return bool(first & set(memory.words_of(text)))
+
+
+def source(conn, hostel: str, chat_id, sender, update_id, now: datetime) -> Source | None:
+    """The sender's latest earlier message in this chat, if it was recent and about exactly one booking. Code
+    never looks further back than that one message."""
+    if sender is None:
+        return None
+    mine = ("FROM requests WHERE hostel_id = ? AND chat_id IS ? AND staff_id = ? "
+            "AND decision IS NOT 'ignore' ")  # fmt: skip
+    here = (hostel, chat_id, sender)
+    latest = conn.execute(f"SELECT update_id {mine} AND update_id IS NOT ? ORDER BY id DESC LIMIT 1",
+                          (*here, update_id)).fetchone()  # fmt: skip
+    if latest is None:
+        return None
+    rows = conn.execute(f"SELECT id, ts, intent, entities, booking_id {mine} AND update_id IS ? ORDER BY id",
+                        (*here, latest["update_id"])).fetchall()  # fmt: skip
+    last = rows[-1]
+    if len({row["booking_id"] for row in rows}) != 1 or last["booking_id"] is None:
+        return None
+    if not 0 <= _minutes(last["ts"], now) <= policy.QUESTION_MINUTES:
+        return None
+    return Source(last["id"], last["intent"], json.loads(last["entities"] or "{}"), last["booking_id"])
+
+
+def fix_tried(conn, hostel: str, intent: str, booking_id: str, request_id: int,
+              now: datetime) -> Earlier | None:  # fmt: skip
+    """What was already done about this problem on this booking in the last 30 minutes: "open", a person has
+    it; "done", the agent made a change."""
+    rows = conn.execute(
+        "SELECT id, ts FROM requests WHERE hostel_id = ? AND intent = ? AND booking_id = ? AND id < ? "
+        "ORDER BY id DESC", (hostel, intent, booking_id, request_id)).fetchall()  # fmt: skip
+    for row in rows:
+        card = conn.execute("SELECT priority FROM approvals WHERE request_id = ? AND state = 'pending' "
+                            "ORDER BY id DESC LIMIT 1", (row["id"],)).fetchone()  # fmt: skip
+        if card and 0 <= _minutes(row["ts"], now) <= policy.QUESTION_MINUTES:
+            return Earlier(row["id"], "open", priority=card["priority"])
+    for row in rows:
+        if change := _recent_change(conn, row["id"], now, policy.QUESTION_MINUTES):
+            return Earlier(row["id"], "done", action=change)
+    return None
 
 
 def same_ask(intent: str, entities: dict, booking_id: str | None) -> tuple | None:
@@ -44,7 +107,8 @@ def same_ask(intent: str, entities: dict, booking_id: str | None) -> tuple | Non
     return None
 
 
-def _recent_change(conn, request_id: int, now: datetime) -> SimpleNamespace | None:
+def _recent_change(conn, request_id: int, now: datetime,
+                   within: int = policy.REPEAT_MINUTES) -> SimpleNamespace | None:  # fmt: skip
     """The latest change this request made, if it is inside the window and still in effect."""
     rows = conn.execute(
         "SELECT a.tool, a.result, a.created_at FROM tool_calls t JOIN actions a "
@@ -52,8 +116,7 @@ def _recent_change(conn, request_id: int, now: datetime) -> SimpleNamespace | No
         "WHERE t.request_id = ? AND t.error IS NULL AND a.undone_at IS NULL "
         "AND a.tool != 'undo_last_action' ORDER BY a.id DESC", (request_id,))  # fmt: skip
     for row in rows:
-        age = (now - datetime.fromisoformat(row["created_at"])).total_seconds() / 60
-        if 0 <= age <= policy.REPEAT_MINUTES:
+        if 0 <= _minutes(row["created_at"], now) <= within:
             return SimpleNamespace(tool=row["tool"], result=json.loads(row["result"]))
     return None
 

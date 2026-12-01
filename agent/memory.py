@@ -16,7 +16,8 @@ from agent import db, policy
 # checks it, and none comes from a held-out message).
 ANSWER_WORDS = {
     "yes": {"haan": "D9", "हाँ": "D8"},
-    "no": {"nahi": "D-R8"},
+    "no": {"nahi": "D-R8", "नहीं": "B5"},
+    "undo": {"undo": "D6"},
     "cancel": {"cancel": "D7"},
     "wait": {"ek min": "D2"},
     # A whole phrase that says what is wrong. Its words are never accepted one by one: "nahi" alone is a no.
@@ -142,6 +143,11 @@ def is_yes(text: str) -> bool:
     return _only(words_of(text), "yes")
 
 
+def is_plain_undo(text: str) -> bool:
+    """"undo" and nothing but filler beside it."""
+    return _only(words_of(text), "undo")
+
+
 def _chosen(question: dict, said: list[str], rest: list[str], bare: bool) -> dict | None:
     """What a listed choice sets, if the message is its number or a detail that fits exactly one."""
     choices = question.get("choices") or []
@@ -204,8 +210,10 @@ def read(question: dict, text: str, is_guest) -> Reading | None:
         return Reading("wait")
     if _only(said, "cancel"):  # "cancel that request", never "cancel GS11303": that names something else
         return Reading("drop")
-    if asked in ("confirm_repeat", "confirm_amount") and _only(said, "no"):
+    if asked in ("confirm_repeat", "confirm_amount", "confirm_linked") and _only(said, "no"):
         return Reading("drop")
+    if asked == "confirm_linked":  # money on a booking nobody named: a yes counts as a bare number does
+        return Reading("answer", {}, bare=True) if _only(said, "yes") else None
     bare = any(w.isdecimal() for w in said) and all(w.isdecimal() or w in CURRENCY for w in said)
     passing = _known("filler").union(*(_known(kind) for kind in THINGS_IN_AN_ANSWER.get(asked, ())))
     rest = [w for w in said if w not in CURRENCY and (bare or w not in passing)]
@@ -227,4 +235,7 @@ def read(question: dict, text: str, is_guest) -> Reading | None:
         plain = not any(any(ch.isdigit() for ch in w) or w in _known("yes") | _known("no") for w in rest)
         if plain and 0 < len(rest) <= LONGEST_REASON:
             return Reading("answer", {"reason": " ".join(rest)}, needs_model=True)
-    return None if updates is None else Reading("answer", updates, bare)
+    if updates is None:
+        return None
+    # On a booking taken from an earlier message, a yes to any other money question is just as guarded.
+    return Reading("answer", updates, bare or (bool(question.get("linked")) and _only(said, "yes")))

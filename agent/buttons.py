@@ -124,6 +124,7 @@ WHY = {
     "changed": "the booking changed after the last card: check, then Approve again",
     "model": "the agent judged that a person has to handle this",
     "unsettled": "asked twice, and the answers did not settle it",
+    "still_failing": "the agent's fix did not hold, so it was not repeated",
 }  # fmt: skip
 NEEDS_APPROVER = {
     "add_charge": f"a charge above Rs {policy.AUTO_CAP} needs an approver",
@@ -178,6 +179,8 @@ def card_text(conn, card_id: int) -> str:
                          else "handle it, then Approve or Reject"),
         f"Deadline: {deadline:%d %b %H:%M} IST",
     ]
+    if snapshot.get("linked"):
+        known.append("Notes: booking taken from an earlier message")
     charged = _charged_today(snapshot)
     if charged is not None:
         known.append(charged)

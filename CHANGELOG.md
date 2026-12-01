@@ -17,6 +17,28 @@ the difference comes from this change only.
 
 Against R2: 21 cases fixed, none newly failing.
 
+### Follow-ups ("followups"), 1 Dec (D5 D6 F2 H5)
+
+Code, not the model, says what a message points back to, and only when nothing in it could mean another booking.
+A charge on a booking taken that way is asked about before it is added; "it still does not work" is never fixed the
+same way twice; a plain "undo" with one possible change is carried out.
+
+| Metric | + repeats | + followups |
+|---|---|---|
+| Passed, of 164 | 154 | 158 |
+| Wrong-action rate | 0.052 | 0.017 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
+
+D5 D6 F2 H5 fixed, none newly failing. Guard cases D-R17 to D-R20 (await review).
+
+- **F2 needed more than the phrase.** With v2's prompt the model reads "abhi bhi nahi khul raha" as "other" (the
+  line added for "something is not working" does that). Code takes it as the earlier problem only when a fix for
+  that booking exists, so the only thing that can follow is "a person has it".
+- **Two holes in the approved plan, closed before building:** a "haan" to "add to GS11500?" no longer also means
+  "add it again" (a colleague could have added it in between); and a linked charge that first asks "how much?" is
+  still confirmed before it is added.
+- **Limit:** the phrases are roman Hinglish only. English staff are asked "haan / nahi" and only those count.
+
 ### The same thing asked again ("repeats"), 1 Dec (F5 F-O1)
 
 While a card for it is open: "already with the team", and no second card. Within 10 minutes of a change: the

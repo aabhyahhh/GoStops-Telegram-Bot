@@ -211,6 +211,16 @@ An escalation past its deadline raises a developer alert.
 - "ek min" / "wait": do nothing. "cancel that request": drop it and confirm briefly.
 - A bare "haan" with two questions pending: ask which one.
 - A correction after an action ("8 chahiye, 7 nahi") is a new linked request, not a duplicate.
+- **Linking a follow-up** [filled, owner 1 Dec]: code links only on a phrase taken from a dev case ("usi
+  booking"; "aur ... bhi" for a charge; "sorry ... chahiye tha" for a bed move; "abhi bhi" for something already
+  tried). The message must hold one request, name no booking, room, guest or locker, write no number the request
+  does not explain, and say no "don't" or "cancel". The booking comes only from the sender's own latest message
+  in that chat, at most 30 minutes old and about exactly one booking. The reply names it. **A charge on a linked
+  booking is asked about before it is added**; "haan" counts from the sender, or by Reply from other staff.
+- "Abhi bhi" after a fix: the fix is not repeated; the state is read and a person gets it. If the model cannot say
+  what the message is about, it is taken as the earlier problem only when a fix exists, which changes nothing.
+- A message that is only "undo", with exactly one change the sender can undo, undoes it even if the model asked
+  which.
 - An edited message after the agent acted: no re-act; say what already changed. If the edit raised a charge and
   the staff member then insists, add only the difference, judged by the normal tier rules, daily total included
   [gate D30]. If the edit lowered it, change nothing: offer Undo while allowed, else escalate [filled].
