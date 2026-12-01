@@ -69,6 +69,13 @@ to `DEV_CHAT_ID`, if that is set. The policy check is the scorer's, written apar
 log's own bookings and staff. An alert that cannot be sent is tried again the next minute, and trouble while
 checking never stops the retry of saved messages.
 
+### `make loop-demo`
+
+The whole loop in one command, with no key and the same words every time: two weeks of history marked as made up,
+the question, the 👎, the report, the correction, an approval that waits for a `y`, the same message working, and
+the rollback. The model's two answers were recorded live once: it asked which booking without the lesson and gave
+room 204 with it. The demo checks each step and stops with an error if one does not go that way.
+
 ## v2: understanding and conversation (R3), 1 Dec
 
 | Metric | R2 (v1) | R3 (v2) |

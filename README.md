@@ -4,8 +4,8 @@ A Telegram agent for hostel ground staff. It handles tech and operations request
 bookings database, sends to a human what it must not do alone, and logs every request.
 Behaviour is defined in [SPEC.md](SPEC.md).
 
-**Work in progress:** the feedback loop is not built yet. Three versions run from the same code. All data is
-invented.
+Three versions run from the same code, and the agent can be taught one kind of lesson: a name staff use for a
+room. A person approves every lesson. All data is invented.
 
 - `v0`, the baseline, has **no permission gate and no read-back check**: it makes changes that must be refused
   or sent to a person. It is kept to measure against.
@@ -44,7 +44,13 @@ cp .env.example .env
 make test lint
 make smoke        # replays recorded model answers over 10 cases
 make r1 r2 r3     # replays v0, v1 and v2 over all 164 dev cases, 3 times each
+make loop-demo    # the feedback loop, step by step; it stops to ask you before the lesson is approved
 ```
+
+`make loop-demo` plays one mistake round the loop: the agent cannot place a room name, staff press 👎, the
+weekly report shows it, an approver's correction becomes a one-line lesson, you approve it, the same message
+works, and the rollback undoes that. It starts with two weeks of **made-up** history, marked as such. Type `y`
+to approve, or run `make loop-demo YES=1`. It works in a new temporary folder, on mock data only.
 
 ## Try it in the terminal
 
