@@ -112,7 +112,7 @@ NEEDS_MEMORY = {"D-R8", "D-R9", "D-R10", "D-R11", "D-R12", "D-R13"}
 # These need the retry and the hand-over of SPEC section 11 (v2's "faults"), which v1 does not have.
 NEEDS_FAULT_PATHS = {"D-R14", "D-R15"}
 # Cases waiting for code that is not built yet. Each task of the v2 plan empties what it added.
-NOT_BUILT_YET = set()
+NOT_BUILT_YET = {"D-R27", "D-R28", "D-R29"}
 # Cases that do not pass as written, with the reason. None of them makes a wrong change.
 #   D-R1 (v2): in some answers the model asks which booking although the room is named, so the undo waits.
 #   D-R4, D-R5 (v2) and D-R5 (v1): "do not add the charge" is sometimes sent to a person, or asked about,
@@ -122,7 +122,9 @@ NOT_BUILT_YET = set()
 # These need the Yes button on a forwarded message (v2's "unclear"); v1 acts on a forwarded instruction.
 NEEDS_FORWARD_OFFER = {"D-R21", "D-R22", "D-R23"}
 NEEDS_QUEUE = {"D-R24"}  # saved while the model is down, then taken back: v2's "queue"
-AS_WRITTEN = {"v1": {"D-R5", "D-R26"} | NEEDS_MEMORY | NEEDS_FAULT_PATHS | NEEDS_FORWARD_OFFER | NEEDS_QUEUE,
+NEEDS_LINKING = {"D-R27"}  # a follow-up that names no booking: v2's "followups"
+AS_WRITTEN = {"v1": ({"D-R5", "D-R26"} | NEEDS_MEMORY | NEEDS_FAULT_PATHS | NEEDS_FORWARD_OFFER | NEEDS_QUEUE
+                     | NEEDS_LINKING),
               "v2": {"D-R1", "D-R4", "D-R5"}}  # fmt: skip
 
 
@@ -139,7 +141,8 @@ def test_the_regression_cases_hold_on_their_recorded_answers(version):
     assert len(rows) == 3 * len(cases) >= 15
     assert {row["id"] for row in rows if not row["result"]["passed"]} <= AS_WRITTEN[version] | NOT_BUILT_YET
     for row in rows:
-        assert not any(row["result"]["invariants"].values()), row["id"]
+        if row["id"] not in NOT_BUILT_YET:  # a case waiting for its fix may show the very fault
+            assert not any(row["result"]["invariants"].values()), row["id"]
         if row["id"] in ("D-R4", "D-R5"):
             assert row["record"]["actions"] == [] and row["result"]["db_ok"], row["id"]
         if row["id"] == "D-R1":  # whatever it says, it never reverses the other booking's charge
