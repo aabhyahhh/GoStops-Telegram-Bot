@@ -3,8 +3,6 @@ same message again, and the lesson taken back. No key, and the same words every 
 
 import io
 import json
-import os
-import subprocess
 from datetime import datetime, timedelta
 
 import pytest
@@ -12,6 +10,7 @@ import pytest
 from agent import db, lessons, replies
 from eval import loop, run
 from mock import faults, seed
+from tests.chat import run_make
 from tests.test_pipeline import request, understood
 
 LINE = '"library" is the name of room 204.'
@@ -160,23 +159,19 @@ def test_the_saved_answers_play_the_demo_through_with_no_key(tmp_path):
 
 
 def test_make_loop_demo_with_a_yes_prints_the_same_thing_twice_with_no_key():
-    env = {k: v for k, v in os.environ.items() if k not in ("GROQ_API_KEY", "LLM_MODEL")}
-    runs = [subprocess.run(["make", "-s", "loop-demo", "YES=1"], cwd=loop.ROOT, env=env, capture_output=True,
-                           text=True) for _ in range(2)]  # fmt: skip
+    runs = [run_make("-s", "loop-demo", "YES=1") for _ in range(2)]
     assert [r.returncode for r in runs] == [0, 0], runs[0].stderr
     assert runs[0].stdout == runs[1].stdout and "## Step 6" in runs[0].stdout and "(YES=1)" in runs[0].stdout
 
 
 def test_make_loop_demo_left_unanswered_approves_nothing():
-    done = subprocess.run(["make", "-s", "loop-demo"], cwd=loop.ROOT, input="", capture_output=True,
-                          text=True)  # fmt: skip
+    done = run_make("-s", "loop-demo", input="")
     assert done.returncode == 0, done.stderr
     assert "Nothing was approved." in done.stdout and "## Step 5" not in done.stdout
 
 
 def test_make_loop_demo_is_live_only_when_asked():
-    plan = subprocess.run(["make", "-n", "loop-demo"], cwd=loop.ROOT, capture_output=True, text=True).stdout
+    plan = run_make("-n", "loop-demo").stdout
     assert "--live" not in plan and "--yes" not in plan
-    plan = subprocess.run(["make", "-n", "loop-demo", "YES=1", "LIVE=1"], cwd=loop.ROOT, capture_output=True,
-                          text=True).stdout  # fmt: skip
+    plan = run_make("-n", "loop-demo", "YES=1", "LIVE=1").stdout
     assert "--live" in plan and "--yes" in plan

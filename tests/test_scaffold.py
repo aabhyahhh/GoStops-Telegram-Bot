@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.chat import run_make
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -46,14 +48,23 @@ def test_layout_packages_are_importable(package):
 
 @pytest.mark.parametrize("target", ["heldout", "stress"])
 def test_unbuilt_make_targets_fail_loudly(target):
-    result = subprocess.run(["make", target], cwd=ROOT, capture_output=True, text=True)
+    result = run_make(target)
     assert result.returncode != 0, f"stub target {target} must not report success"
     assert "not built yet" in result.stdout + result.stderr
 
 
+def test_the_make_a_test_runs_takes_no_options_from_the_make_that_runs_the_tests(monkeypatch):
+    """`make test lint loop-demo YES=1` hands YES to the tests too. With LIVE=1 one of them would call the
+    real model."""
+    for name, value in (("YES", "1"), ("LIVE", "1"), ("REPEAT", "9"), ("MAKEFLAGS", " -- YES=1 LIVE=1")):
+        monkeypatch.setenv(name, value)
+    plan = run_make("-n", "loop-demo", "r1").stdout
+    assert "eval.loop" in plan and "--yes" not in plan and "--live" not in plan and "--repeat 3" in plan
+
+
 def planned(*args):
     """The commands make would run, without running them."""
-    done = subprocess.run(["make", "-n", *args], cwd=ROOT, capture_output=True, text=True, check=True)
+    done = run_make("-n", *args, check=True)
     return done.stdout
 
 

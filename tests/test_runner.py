@@ -10,6 +10,7 @@ import pytest
 from agent import core, db, tools
 from eval import run
 from mock import faults
+from tests.chat import run_make
 
 DEV = {c["id"]: c for c in run.load_cases(run.CASES_DIR / "dev.jsonl")}
 ASK = [{"role": "user", "content": "hello"}]
@@ -283,8 +284,7 @@ def test_a_recorded_v0_run_replays_from_the_command_line(tmp_path):
 
 
 def test_smoke_runs_the_ten_agreed_cases():
-    recipe = subprocess.run(["make", "-n", "smoke"], cwd=run.CASES_DIR.parents[1], capture_output=True,
-                            text=True).stdout  # fmt: skip
+    recipe = run_make("-n", "smoke").stdout
     assert "--cases A1,A2,A3,A4a,A5,A6,E1a,G2,C1,K1" in recipe and "runs/r0" in recipe
     assert "--live" not in recipe
 
