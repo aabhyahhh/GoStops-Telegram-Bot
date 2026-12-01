@@ -135,6 +135,18 @@ and may not contain a word the agent already reads: "library" is accepted, "libr
 cannot be sure which room a message means, it asks for the whole message again with the room number. The rules are
 in [SPEC.md](SPEC.md), section 12a.
 
+## The weekly report
+
+```sh
+.venv/bin/python -m eval.report weekly --log gostops-live.db
+```
+
+Earlier runs of the bot are kept in `logs/history/`: name them after `--log` too, as many as you like.
+
+One page on the last 7 days against the 7 before, the failures and what has been done about each, and the lessons
+waiting for approval. `--out FILE` writes it to a file. It also marks, in each log, the changes that were undone or
+reversed since.
+
 ## Run the Telegram bot
 
 1. Create a bot with @BotFather. Turn **privacy mode off** (`/setprivacy`, then Disable) so it can read group

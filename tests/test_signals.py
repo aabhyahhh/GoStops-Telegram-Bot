@@ -210,6 +210,19 @@ def test_what_was_said_about_any_part_of_a_chain_counts_for_the_request():
     assert listed(built)[0].feedback == "down"
 
 
+@pytest.mark.parametrize("how", ["button", "typed"])
+def test_an_undone_request_still_names_the_change_it_made(how):
+    """The button's undo is logged under the request it takes back; that must not rename what it did."""
+    built = agent(SOAP, UNDO)
+    send(built, "add 100 soap")
+    if how == "button":
+        press(built, f"undo:{action_id(built)}")
+    else:
+        send(built, "undo")
+    tools_named = [one.tool for one in listed(built)]
+    assert tools_named == (["add_charge"] if how == "button" else ["add_charge", "undo_last_action"])
+
+
 def test_a_request_without_a_tool_or_a_time_says_so():
     built = agent(understood(request("add_charge", "ask", asked="booking", amount=1, reason="x")))
     send(built, "add 1")

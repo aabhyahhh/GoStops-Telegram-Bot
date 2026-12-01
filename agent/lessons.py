@@ -192,7 +192,7 @@ def _gate(live: bool):
     return check
 
 
-def _show(lesson: Lesson) -> str:
+def describe(lesson: Lesson) -> str:
     return (f"lesson {lesson.id} [{lesson.status}] {lesson.hostel}: {line(lesson)[2:]} "
             f"(from {lesson.source_log}#{lesson.source_request}, by {lesson.proposed_by})")  # fmt: skip
 
@@ -224,7 +224,7 @@ def main(argv=None) -> None:
     args = _arguments(argv)
     if args.what == "list":
         found = listed(open_store(args.store))
-        print("\n".join(map(_show, found)) or "no lessons")
+        print("\n".join(map(describe, found)) or "no lessons")
         return
     if not args.log.is_file():
         sys.exit(f"no log at {args.log}")
@@ -241,7 +241,7 @@ def main(argv=None) -> None:
         else:
             check = _gate(args.live) if args.what == "approve" else None
             lesson = decide(store, log, args.number, args.what, args.by, now, check)
-        print(_show(lesson))
+        print(describe(lesson))
     except (Refused, core.ConfigError) as why:
         sys.exit(str(why))
 

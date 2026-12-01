@@ -50,6 +50,13 @@ def _seeded():
     """The untouched world every case starts from, and the fixed facts the policy check needs."""
     conn = db.connect()
     seed.build(conn, today=seed.EVAL_TODAY)
+    found = {"state": state(conn), **facts_of(conn)}
+    conn.close()
+    return found
+
+
+def facts_of(conn) -> dict:
+    """What the policy check needs to know about the world a run happened in: its bookings, beds and staff."""
     bookings = {
         r["id"]: dict(r)
         for r in conn.execute(
@@ -63,9 +70,7 @@ def _seeded():
         )
     }
     staff = {r["id"]: (r["role"], r["hostel_id"]) for r in conn.execute("SELECT * FROM staff")}
-    before = state(conn)
-    conn.close()
-    return {"state": before, "bookings": bookings, "beds": beds, "staff": staff}
+    return {"bookings": bookings, "beds": beds, "staff": staff}
 
 
 def changes(after: dict) -> dict:

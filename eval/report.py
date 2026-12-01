@@ -3,12 +3,17 @@ side-by-side summary of all runs."""
 
 import argparse
 import json
+import statistics
+import sys
 from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from agent import tools
+from agent import db, lessons, policy, signals, tools
 from eval import compare, run
 from mock import seed
+
+ROOT = Path(__file__).resolve().parent.parent
 
 OUTCOMES = {
     "ignore": "No reply",
@@ -244,13 +249,180 @@ def summary(runs_directory) -> str:
     return "\n".join(out) + "\n"
 
 
+# --- the weekly report over the live log [design: feedback loop, part 4] -----------------------------------
+
+WEEK = timedelta(days=7)
+REOPENED_WITHIN = timedelta(hours=24)
+FIX_TIME = timedelta(days=14)  # a failure this long after a lesson was approved: the lesson did not fix it
+DAY_HOURS = range(7, 23)  # 07:00 to 23:00 in the hostel
+NO_RATE = "No wrong-action rate: the live log has no answer key. 👎, undo and override are the signals."
+REOPENED_MEANS = (
+    "Reopened: the same booking and kind of request within 24 h of a resolved one. It is a sign, "
+    "not proof: two separate charges on one booking in a day count too."
+)
+
+
+def _read(logs) -> tuple[list, list]:
+    """Every request in the logs, and every card as (its request, state, deadline). Each log is reconciled
+    first, and a log named twice is read once."""
+    requests, cards = [], []
+    for path in dict.fromkeys(Path(p).resolve() for p in logs):
+        conn = db.connect(path)
+        signals.reconcile(conn)
+        found = signals.requests(conn, path.name)
+        requests += found
+        by_row = {number: request for request in found for number in request.rows}
+        for card in conn.execute("SELECT request_id, state, deadline FROM approvals ORDER BY id"):
+            if card["request_id"] in by_row:
+                deadline = datetime.fromisoformat(card["deadline"])
+                cards.append((by_row[card["request_id"]], card["state"], deadline))
+        conn.close()
+    return requests, cards
+
+
+def _name(request) -> str:
+    return f"{request.log}#{request.id}"
+
+
+def _reopened(requests) -> set:
+    """The resolved requests that came back: the same booking and kind of request within a day."""
+    found, in_order = set(), sorted(requests, key=lambda r: r.ts)
+    for position, first in enumerate(in_order):
+        if first.outcome != "resolved" or not first.booking_id:
+            continue
+        until = (first.resolved_at or first.ts) + REOPENED_WITHIN
+        if any(later.booking_id == first.booking_id and later.intent == first.intent
+               and first.ts < later.ts <= until for later in in_order[position + 1 :]):  # fmt: skip
+            found.add(_name(first))
+    return found
+
+
+def _minutes_to_resolution(requests, daytime: bool) -> str:
+    taken = [(r.resolved_at - r.ts).total_seconds() / 60 for r in requests
+             if r.outcome == "resolved" and r.resolved_at
+             and (r.ts.astimezone(policy.IST).hour in DAY_HOURS) is daytime]  # fmt: skip
+    if not taken:
+        return "n/a"
+    middle = statistics.median(taken)
+    return "under 0.1" if middle < 0.1 else f"{round(middle, 1):g}"
+
+
+def _week(requests, cards, reopened, now) -> dict:
+    """The counts for one week's requests. With no request at all there is nothing to count."""
+    with_card = {_name(request) for request, _, _ in cards}
+    ours = {_name(r) for r in requests}
+
+    def number(test):
+        return str(sum(1 for r in requests if test(r)))
+
+    counted = {
+        "Requests": number(lambda r: True),
+        "Resolved without a person": number(lambda r: r.outcome == "resolved" and _name(r) not in with_card),
+        "Asked": number(lambda r: r.outcome == "asked"),
+        "Escalated": number(lambda r: r.outcome == "escalated"),
+        "Refused": number(lambda r: r.outcome == "refused"),
+        "Failed": number(lambda r: r.outcome == "failed"),
+        "👎": number(lambda r: r.feedback == "down"),
+        "Undone": number(lambda r: "undone" in r.flags),
+        "Overridden": number(lambda r: r.override is not None),
+        "Reopened": number(lambda r: _name(r) in reopened),
+        "Cards past their deadline, still waiting": str(sum(
+            1 for request, state, deadline in cards
+            if _name(request) in ours and state == "pending" and deadline < now)),
+    }  # fmt: skip
+    if not requests:
+        counted = dict.fromkeys(counted, "n/a")
+    return counted | {
+        "Median minutes to resolution, day": _minutes_to_resolution(requests, True),
+        "Median minutes to resolution, night": _minutes_to_resolution(requests, False),
+    }
+
+
+def _fix_status(members, taught) -> str:
+    """What has been done about a group of failures: a lesson made from one of them."""
+    sources = {(request.log, number) for request in members for number in request.rows}
+    ours = [lesson for lesson in taught if (lesson.source_log, lesson.source_request) in sources]
+    if approved := [lesson for lesson in ours if lesson.status == "approved"]:
+        since = min(datetime.fromisoformat(lesson.decided_at) for lesson in approved) + FIX_TIME
+        return "fix did not work" if any(r.ts >= since for r in members) else "lesson approved"
+    return "lesson proposed" if any(lesson.status == "proposed" for lesson in ours) else "none"
+
+
+def _failure_table(requests, reopened, taught, week_start) -> list[str]:
+    groups = {}
+    for r in requests:
+        if (r.feedback == "down" or "undone" in r.flags or r.override or r.label or r.outcome == "failed"
+                or _name(r) in reopened):  # fmt: skip
+            key = (r.intent or "unknown", r.label or "unlabelled", r.tool or "no tool")
+            groups.setdefault(key, []).append(r)
+    if not groups:
+        return ["none"]
+    lines = ["| Request type | Error label | Tool | This week | All | Requests | Fix |", "|---" * 7 + "|"]
+    for key, members in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0])):
+        recent = sum(r.ts >= week_start for r in members)
+        cells = [*key, str(recent), str(len(members)), ", ".join(map(_name, members)),
+                 _fix_status(members, taught)]  # fmt: skip
+        lines.append("| " + " | ".join(cells) + " |")
+    lines += ["", "A failure nobody has labelled is grouped apart from the labelled ones: label it with "
+                  "`python -m agent.lessons label`."]  # fmt: skip
+    return lines
+
+
+def weekly(logs, store, now: datetime) -> str:
+    """One page on the week up to `now`. `store` is where lessons are kept; a report never creates it."""
+    requests, cards = _read(logs)
+    requests = [r for r in requests if r.ts < now and r.outcome != "ignored"]
+    taught = lessons.listed(lessons.open_store(store)) if store and Path(store).is_file() else []
+    week_start = now - WEEK
+    reopened = _reopened(requests)
+    this_week = [r for r in requests if r.ts >= week_start]
+    last_week = [r for r in requests if week_start - WEEK <= r.ts < week_start]
+    this, last = (_week(chosen, cards, reopened, now) for chosen in (this_week, last_week))
+    when = [moment.astimezone(policy.IST).strftime("%d %b %H:%M") for moment in (week_start, now)]
+    out = [f"# Weekly report, {when[0]} to {when[1]} (IST)", "",
+           "Logs: " + ", ".join(dict.fromkeys(Path(p).name for p in logs)), "",
+           "| | This week | Last week |", "|---|---|---|"]  # fmt: skip
+    out += [f"| {name} | {value} | {last[name]} |" for name, value in this.items()]
+    overdue = dict.fromkeys(_name(request) for request, state, deadline in cards
+                            if state == "pending" and deadline < now)  # fmt: skip
+    out += ["", f"Waiting past the deadline now, however old: {', '.join(overdue) or 'none'}", "", NO_RATE]
+    out += ["", REOPENED_MEANS]
+    out += ["", "## Failures", "", *_failure_table(requests, reopened, taught, week_start)]
+    waiting = [lesson for lesson in taught if lesson.status == "proposed"]
+    decided = [lesson for lesson in taught if lesson.status in ("approved", "rolled_back")
+               and week_start <= datetime.fromisoformat(lesson.decided_at) < now]  # fmt: skip
+    for title, chosen in (("Lessons waiting for approval", waiting),
+                          ("Approved or rolled back this week", decided)):  # fmt: skip
+        out += ["", f"## {title}", ""]
+        out += [f"- {lessons.describe(lesson)}" for lesson in chosen] or ["none"]
+    return "\n".join(out) + "\n"
+
+
+def _weekly_command(args) -> None:
+    if missing := [str(path) for path in args.log if not path.is_file()]:
+        sys.exit(f"no log at {', '.join(missing)}")
+    page = weekly(args.log, args.store, args.now or datetime.now(policy.IST))
+    if args.out is None:
+        print(page, end="")
+        return
+    args.out.write_text(page)
+    print(f"wrote {args.out}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Readable reports over the eval cases and runs.")
     commands = parser.add_subparsers(dest="what", required=True)
     commands.add_parser("review").add_argument("categories", nargs="+", help="for example G H I")
     commands.add_parser("run", help="write failures.md for a run folder and refresh SUMMARY.md").add_argument(
         "directory", type=Path)  # fmt: skip
+    live = commands.add_parser("weekly", help="one page on the last week of the live log")
+    live.add_argument("--log", type=Path, nargs="+", required=True, help="one or more request logs")
+    live.add_argument("--store", type=Path, default=lessons.STORE, help="where lessons are kept")
+    live.add_argument("--out", type=Path, help="write the page here")
+    live.add_argument("--now", type=datetime.fromisoformat, help="report on the week up to this time")
     args = parser.parse_args()
+    if args.what == "weekly":
+        return _weekly_command(args)
     cases = run.load_cases(run.CASES_DIR / "dev.jsonl")
     if args.what == "review":
         print(review_table([case for case in cases if case["category"] in args.categories]), end="")

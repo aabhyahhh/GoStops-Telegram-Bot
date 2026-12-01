@@ -349,6 +349,16 @@ A lesson is one fact: **a name this hostel's staff use for a room**. It is the o
   booking?": an approver has confirmed the name. The same rules, limits and read-back apply as for any room number.
   The reply names the booking.
 
+**The weekly report** (`python -m eval.report weekly --log FILE...`, one or more logs, each reconciled first) counts
+the requests of the 7 days up to now and of the 7 before: outcomes, 👎, undos, overrides, reopened, cards past their
+deadline and still waiting, and the median time to resolution by day (07:00 to 23:00 IST) and night. "Resolved
+without a person" leaves out any request that had a card. With nothing to count it says `n/a`. A request is a
+failure if it has a 👎, an undo, an override, a person's label, failed, or was reopened (the same booking and kind
+again within 24 h of a resolved one; two separate charges in a day count too). Failures are grouped by request type,
+error label (only a person's; otherwise `unlabelled`) and tool, with the fix status: none, lesson proposed, lesson
+approved, or **fix did not work** when one of the group came 14 days or more after the approval. A recurrence joins
+its group only once a person has labelled it. It reports no wrong-action rate: the live log has no answer key.
+
 ## 13. Error taxonomy
 
 Each failed case gets exactly one label. (The label `T1` here means "tool bug"; it is unrelated to tier T1.)

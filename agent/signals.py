@@ -115,14 +115,20 @@ def _last(rows, key):
     return next((row[key] for row in reversed(rows) if row[key]), None)
 
 
+# Columns added after v0 and v1. A log kept from then is read as one where they were never filled.
+ADDED_LATER = dict.fromkeys(("pending", "booking_id", "lessons"))
+
+
 def requests(conn, log: str) -> list[Request]:
     """Every request in the log, oldest first."""
-    rows = [db.decode(row) for row in conn.execute("SELECT * FROM requests ORDER BY id")]
+    rows = [ADDED_LATER | db.decode(row) for row in conn.execute("SELECT * FROM requests ORDER BY id")]
     writes = {}
     marks = ",".join("?" * len(tools.WRITES))
     changes = f"SELECT request_id, name FROM tool_calls WHERE error IS NULL AND name IN ({marks}) ORDER BY id"
     for call in conn.execute(changes, tuple(tools.WRITES)):
-        writes[call["request_id"]] = call["name"]
+        # An Undo button is logged under the request it takes back: that request still did what it did.
+        if call["name"] != "undo_last_action" or call["request_id"] not in writes:
+            writes[call["request_id"]] = call["name"]
     found = []
     for began, chain in _chains(rows):
         said = {row["feedback"] for row in chain}

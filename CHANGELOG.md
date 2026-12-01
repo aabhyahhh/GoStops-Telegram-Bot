@@ -53,6 +53,15 @@ keeps those answers in `logs/gate/`. A case that states its own lessons, even no
 left as written. D-R33 now states "none" (`"lessons": []`): its message and expected result are unchanged, but
 without that statement it would have refused every lesson for "library".
 
+### The weekly report
+
+`python -m eval.report weekly --log FILE...` (SPEC section 12a): this week against last week, failures grouped by
+request type, error label and tool with what has been done about each, and the lessons waiting or decided. It gives
+no wrong-action rate, because the live log has no answer key.
+
+Running it on a copy of a real bot log from before this phase found two faults the tests had not: it crashed on
+the columns older versions did not have, and it listed an undone charge under the tool `undo_last_action`.
+
 ## v2: understanding and conversation (R3), 1 Dec
 
 | Metric | R2 (v1) | R3 (v2) |
