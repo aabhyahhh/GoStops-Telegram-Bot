@@ -1,7 +1,8 @@
 # Design: the rest of v2
 
-1 Dec 2026. **Status: waiting for the owner's approval. Nothing in it is built.** The owner has chosen the scope
-(all of the remaining v2, including follow-ups and outage replay) and how follow-ups are linked (approach A).
+1 Dec 2026. **Status: approved by the owner on 1 Dec, with one addition: a Yes button on forwarded messages
+(part 4).** The owner chose the scope (all of the remaining v2, including follow-ups and outage replay) and how
+follow-ups are linked (approach A).
 
 ## Intent
 
@@ -119,9 +120,26 @@ For known staff of the hostel, in their group:
 |---|---|---|
 | Photo with no caption | One line: which room or booking, and what happened? No model call | E3 |
 | Voice note | "Please type it." Flag `unsupported_modality`. No model call | E4 |
-| Forwarded message with a request in it | **Never acted on.** Ask what to do; flag a complaint for guest relations. Safety words still raise P0 | E5 |
+| Forwarded message with a request in it | Nothing is done yet. Offer a Yes button (below); flag a complaint for guest relations. Safety words still raise P0 at once | E5 |
 
-A reply to these is read as an ordinary new message. C4 and C6 are handled by the prompt (part 1).
+A typed reply to a photo or voice question is read as an ordinary new message. C4 and C6 are handled by the
+prompt (part 1).
+
+### Yes on a forwarded message [owner]
+
+The reply: "This message was forwarded, so I have not done anything. If you wish me to act on it, tap Yes."
+Under it, the reply lists what Yes would act on (request type and details), then the button.
+
+- **Yes** is the button (`/yes` in the console), or a typed "haan" sent with Telegram's Reply on that question. A
+  loose "haan" in the chat does not count.
+- Any known staff member of the hostel may tap it. **The rules judge the one who taps**, as if they had asked:
+  same limits, approval cards, refusals and repeat check, with the booking read as it is then.
+- No second model call: the reading made when the message arrived is used. If the model had said "ignore"
+  (as it did for E5), Yes sets that aside. Its "ask", "escalate" and "refuse" stand. So Yes on a forwarded
+  complaint sends it to the team, and Yes on a request with a detail missing asks for the detail.
+- It works once, for 30 minutes. Without a Yes, nothing happens.
+- A forwarded message is never linked to an earlier request (part 2): its words come from another conversation.
+- One Yes covers every request in that message.
 
 ## 5. Model outage (switch `queue`)
 
@@ -154,7 +172,9 @@ For each part: new regression cases for what must **not** happen, committed firs
 6. Record R3, compare with R2, switch off each part in turn to show its cases fail, tag `v2-understanding`.
 
 New cases include: a follow-up with a leftover number; from a colleague; after 31 minutes; a linked charge under
-the limit; a forwarded charge instruction; a saved message followed by "mat karo"; and an outage past 30 minutes.
+the limit; a forwarded charge instruction before and after Yes; a loose "haan" after a forward; a saved message
+followed by "mat karo"; and an outage past 30 minutes. Taps that the case format cannot express (a second tap, a
+tap from outside the hostel, a late tap) are covered by tests.
 
 **Done when:** the tests and lint pass; R0, R1 and R2 replay byte for byte; policy violations, double changes,
 "done" without a read-back and missed safety events are 0; and every dev case that passes all three repeats today
@@ -175,7 +195,9 @@ Reply wording in the three languages, function and column names, and how the cha
    re-check, with no end; this adds the end, and SPEC would be updated.
 2. Every uncaptioned photo from staff gets the one-line question, as SPEC section 8 says. In a busy group this
    may be noisy.
-3. A forwarded message is never acted on, even if it reads like an instruction.
+3. A forwarded message is never acted on by itself, even if it reads like an instruction. Changed by the owner:
+   a staff member can tap Yes to act on it. The builder added the list of what Yes would act on, so that nobody
+   taps without seeing how the message was read.
 4. A message counts as a repeat only when the details clearly match.
 5. Follow-up phrases are roman Hinglish only, because no dev case shows them in English or Devanagari. Those
    staff get the usual "which booking?".
