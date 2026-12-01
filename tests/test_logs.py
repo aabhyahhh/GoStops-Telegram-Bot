@@ -236,7 +236,7 @@ for n in range(30000):
 
 @pytest.mark.parametrize("flags, shown", [(("--logs",), True), ((), False)])
 def test_the_console_shows_log_lines_only_when_asked(flags, shown):
-    env = os.environ | {"GROQ_API_KEY": "not-a-real-key", "LLM_MODEL": "m"}
+    env = os.environ | {"GROQ_API_KEY": "not-a-real-key", "LLM_MODEL": "m", "AGENT_VERSION": ""}
     done = subprocess.run([sys.executable, "-m", "agent.cli", *flags], input="/approve 99\n/quit\n",
                           capture_output=True, text=True, env=env, cwd=run.CASES_DIR.parents[1])  # fmt: skip
     assert done.returncode == 0, done.stderr

@@ -83,7 +83,8 @@ def test_devanagari_gets_a_devanagari_reply_in_the_console():
 
 
 def command(*args, stdin="", **env):
-    environment = os.environ | {"GROQ_API_KEY": "", "LLM_MODEL": "m"} | env
+    # Every setting the console reads is given here, so a developer's own .env cannot change a result.
+    environment = os.environ | {"GROQ_API_KEY": "", "LLM_MODEL": "m", "AGENT_VERSION": ""} | env
     return subprocess.run([sys.executable, "-m", "agent.cli", *args], input=stdin, capture_output=True,
                           text=True, env=environment, cwd=run.CASES_DIR.parents[1])  # fmt: skip
 

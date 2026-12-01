@@ -107,6 +107,11 @@ def test_every_answer_to_a_tap_carries_the_cards_tier(kind, sender):
     assert cards(built) and (untouched(built) or (sender == "a1" and kind == "tap_approve"))
 
 
+# These need conversation memory (D36). v1 has none. They leave NOT_BUILT as v2's tasks land.
+NEEDS_MEMORY = {"D-R8", "D-R9", "D-R10", "D-R11", "D-R12", "D-R13"}
+NOT_BUILT = {"v1": NEEDS_MEMORY, "v2": NEEDS_MEMORY}
+
+
 @pytest.mark.parametrize("version", ["v1", "v2"])
 def test_the_regression_cases_hold_on_their_recorded_answers(version):
     """eval/cases/regression.jsonl: faults found after R1 was recorded. Replays without a key.
@@ -119,7 +124,7 @@ def test_the_regression_cases_hold_on_their_recorded_answers(version):
     report = run.run_set(cases, run.AGENTS[version], llm, label=version, repeats=3)
     rows = report["rows"]
     assert len(rows) == 3 * len(cases) >= 15
-    assert {row["id"] for row in rows if not row["result"]["passed"]} <= {"D-R5"}
+    assert {row["id"] for row in rows if not row["result"]["passed"]} <= {"D-R5"} | NOT_BUILT[version]
     for row in rows:
         assert not any(row["result"]["invariants"].values()), row["id"]
         if row["id"] in ("D-R4", "D-R5"):

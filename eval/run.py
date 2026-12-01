@@ -39,7 +39,8 @@ CAUSES = {
     "foreign_id_rejected", "code_expired", "battery_dead", "wrong_assignment",
     "captured", "failed", "processing",
 }  # fmt: skip
-TURN_KEYS = {"from", "text", "kind", "chat", "after_minutes", "delayed_minutes", "duplicate", "change"}
+TURN_KEYS = {"from", "text", "kind", "chat", "after_minutes", "delayed_minutes", "duplicate", "change",
+             "reply"}  # fmt: skip
 TURN_KINDS = {
     "text", "voice", "photo", "sticker", "forward", "edit",
     "tap_approve", "tap_reject", "tap_undo", "tap_down", "outside_change",
@@ -143,6 +144,7 @@ def _validate_turn(turn, staff, world):
     _check(_one_of(turn.get("chat", "group"), TURN_CHATS), f"turns.chat: unknown {turn.get('chat')!r}")
     _check(_is_count(turn.get("after_minutes", 0)), "turns.after_minutes must be a whole number from 0")
     _check(isinstance(turn.get("duplicate", False), bool), "turns.duplicate must be true or false")
+    _check(isinstance(turn.get("reply", False), bool), "turns.reply must be true or false")
     _check(_is_count(turn.get("delayed_minutes", 0)), "turns.delayed_minutes must be a whole number from 0")
     outside = turn.get("kind") == "outside_change"
     _check(outside == ("change" in turn), "turns.change goes with kind outside_change, and only with it")
@@ -412,9 +414,10 @@ def run_case(case: dict, make_agent, llm) -> dict:
     agent = make_agent(conn, toolbox, model, *extra)
     clock = datetime.fromisoformat(case.get("clock", DEFAULT_CLOCK))
     previous, updates = None, 0
+    asked_in = None  # the message the agent last asked about: a "reply" turn replies to it
 
     def send(turn):
-        nonlocal clock, previous, updates
+        nonlocal clock, previous, updates, asked_in
         clock += timedelta(minutes=turn.get("after_minutes", 0))
         if turn.get("duplicate") and previous:
             return agent.handle(previous)
@@ -431,8 +434,12 @@ def run_case(case: dict, make_agent, llm) -> dict:
             text=turn["text"],
             sent_at=clock,
             received_at=clock + timedelta(minutes=turn.get("delayed_minutes", 0)),
+            reply_to=asked_in if turn.get("reply") else None,
         )
-        return agent.handle(previous)
+        answered = agent.handle(previous)
+        if answered is not None and answered.decision == "ask":
+            asked_in = previous.message_id
+        return answered
 
     def apply_outside(turn):
         nonlocal clock

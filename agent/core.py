@@ -52,6 +52,7 @@ class Event:
     sent_at: datetime
     received_at: datetime
     chat_id: int | None = None  # where to answer, for adapters that need it (Telegram)
+    reply_to: int | None = None  # the message this one replies to, as Telegram's Reply does
 
 
 @dataclass(frozen=True)

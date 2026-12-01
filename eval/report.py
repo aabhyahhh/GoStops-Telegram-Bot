@@ -78,6 +78,8 @@ def _turn(turn, case, people):
             turn["chat"], f"in {turn['chat']}'s group"))  # fmt: skip
     if turn.get("duplicate"):
         timing.append("same update delivered again")
+    if turn.get("reply"):
+        timing.append("replies to the question with Telegram's Reply")
     prefix = f"({'; '.join(timing)}) " if timing else ""
     if kind == "outside_change":
         return f"{prefix}*Meanwhile, {_change(turn['change'])}*"

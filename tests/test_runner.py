@@ -240,7 +240,7 @@ def test_the_command_line_rejects_an_unknown_case():
 
 def agent_command(*args, **env):
     # An empty key is "set", so a developer's .env cannot turn a test into a live call.
-    environment = os.environ | {"GROQ_API_KEY": "", "LLM_MODEL": "test-model"} | env
+    environment = os.environ | {"GROQ_API_KEY": "", "LLM_MODEL": "test-model", "AGENT_VERSION": ""} | env
     return subprocess.run([sys.executable, "-m", "eval.run", *args], cwd=run.CASES_DIR.parents[1],
                           capture_output=True, text=True, env=environment)  # fmt: skip
 
