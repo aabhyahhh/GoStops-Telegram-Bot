@@ -1,7 +1,7 @@
 # Design: the feedback loop (Phase 7)
 
-1 Dec 2026. **Status: waiting for the owner's approval. Nothing is built.** The owner chose how a lesson is
-drafted (approach B).
+1 Dec 2026. **Status: approved by the owner on 1 Dec, with the builder's six calls.** The owner chose how a
+lesson is drafted (approach B).
 
 ## Intent
 
