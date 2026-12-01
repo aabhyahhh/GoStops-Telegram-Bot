@@ -309,7 +309,7 @@ def main() -> None:
     application.add_error_handler(on_error)
     log.info("agent %s is listening. Mock data only. Press Ctrl+C to stop.", agent.version)
     log.info("this log is also saved to %s", logs.LOG_FILE.relative_to(ROOT))
-    # Messages sent while the bot was off are skipped until it can judge how old they are (v2).
+    # Messages sent while the bot was off are skipped: the mock world they were about is gone.
     application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 

@@ -40,7 +40,7 @@ cp .env.example .env
 ```sh
 make test lint
 make smoke        # replays recorded model answers over 10 cases
-make r1 r2        # replays v0 and v1 over all 164 dev cases, 3 times each
+make r1 r2 r3     # replays v0, v1 and v2 over all 164 dev cases, 3 times each
 ```
 
 ## Try it in the terminal

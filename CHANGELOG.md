@@ -3,19 +3,44 @@
 Each change names the dev cases it targets. Metrics are means over 3 repeats of the 164 dev cases; the full
 table is in [runs/SUMMARY.md](runs/SUMMARY.md). "Passed" is cases per repeat.
 
-## v2: understanding and conversation (in progress)
+## v2: understanding and conversation (R3), 1 Dec
 
-Not yet a run of its own: R3 follows when v2 is complete. The figures below replay R2's recorded answers, so
-the difference comes from this change only.
+| Metric | R2 (v1) | R3 (v2) |
+|---|---|---|
+| Passed, of 164 | 124.67 | 163 |
+| Wrong-action rate | 0.060 | 0.000 |
+| Unnecessary-question rate | 0.417 | 0.095 |
+| Missed requests / false triggers | 0.096 / 0.091 | 0.000 / 0.000 |
+| Human-only and safety cases that reached a person | 0.937 | 0.968 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
 
-| Metric | R2 (v1) | + lookup | + memory (v2 so far) |
-|---|---|---|---|
-| Passed, of 164 | 124.67 | 131.33 | 144.67 |
-| Wrong-action rate | 0.060 | 0.041 | 0.037 |
-| Unnecessary-question rate | 0.417 | 0.340 | 0.340 |
-| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 | 0 |
+Against R2: 43 cases fixed. Two do not pass every repeat, and neither changes anything when it fails:
 
-Against R2: 21 cases fixed, none newly failing.
+- **B2** (newly failing, 1 repeat of 3): the model misses both bed numbers, so the agent asks.
+- **G4b** (2 of 3): a name change in Devanagari is asked about instead of sent to a person. This is the one
+  human-only case that does not always reach one.
+
+With the reading lines switched off both pass more often, so those lines cost a little there.
+
+**What this number is not.** These 164 cases are the ones the fixes were built from: every prompt line and phrase
+traces to one of them. It says the known failures are fixed, not how the agent does on messages it has not seen.
+The held-out run (R4) is what measures that. No example message was added to the prompt, and no case message is
+quoted in it (a test checks).
+
+**Each part switched off** (`--without`), the cases that then do worse:
+
+| Part off | Cases |
+|---|---|
+| `glossary` | A8 B1 B11 C4 C6 C13 C-O1 D5 F5 F-O1 M-O1 (K8 has no saved answer without it) |
+| `repeats` | F5 |
+| `followups` | D5 D6 D9 F2 H5 |
+| `unclear` | E3 E4 E5 |
+| `queue` | K8 |
+
+**Other checks:** 5,000 random conversations over follow-ups, edits, forwards, Yes taps, outages and retries, and
+5,000 more over buttons with failing writes: no rule broken. The first of these tests was shown to catch six
+removed safeguards. `lookup`, `memory` and `faults`, below, were built before R3 and measured against R2's
+recorded answers.
 
 ### The model is down, or the reply is late ("queue"), 1 Dec (K8)
 
