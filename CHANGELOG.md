@@ -105,8 +105,8 @@ is read from the log being corrected; and the policy alert check slows as a log 
 
 ### What was run to check it
 
-- 134 faults planted in the new safeguards, one at a time, before the review: a test failed for each; and 25 more in
-  the review's fixes. Where one did not at first, a test was added.
+- 157 different faults planted in the safeguards of this phase, one at a time: on the final code a test fails for
+  each. Where none did at first, a test was added; two of those gaps showed only on the rerun after the review.
 - 5,000 random conversations with overlapping lessons and a model that answers anything, judged from outside the
   code: every prompt held exactly the approved lessons the message said; no change landed on a room that neither a
   lesson nor the sender had named; two taught rooms were never chosen between; nothing finished on a lesson that had
