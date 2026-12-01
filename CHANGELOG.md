@@ -98,6 +98,11 @@ after a test that showed it:
 Extending the random check to two and nested names then found one more path: the digits of an amount ("Rs 105")
 counted as room 105 being written. Fixed the same way.
 
+A recheck afterwards found one more: with only the running bot's log, as the README's command reads, a failure
+that had come back after an approved lesson showed `none` in the Fix column instead of "fix did not work". The page
+now lists every lesson that came from a log it was not given. The same recheck walked the README's Telegram steps
+through the bot's real startup, a restart included, and added what to do if your own ID is not an approver.
+
 Left as they are for now: `--now` without a time zone crashes the report; words such as "kamra" or "yes" would be
 accepted as room names if an approver taught them; full-width or Bengali digits are not seen by the "room left out"
 check; cards in an earlier run's log show as waiting for ever; a rollback overwrites who approved; the approver list

@@ -390,10 +390,23 @@ def _failure_table(requests, reopened, taught, week_start) -> list[str]:
     return lines
 
 
+def _unseen(taught, given: set) -> list[str]:
+    """Lessons that are a fix, or waiting to be, but come from a log this report was not given. Without a word
+    about them, "none" in the Fix column reads as nothing having been tried."""
+    missing = [lesson for lesson in taught
+               if lesson.status in ("proposed", "approved") and lesson.source_log not in given]  # fmt: skip
+    if not missing:
+        return []
+    said = ("The Fix column cannot count these, each made from a log not given here (name the earlier "
+            "logs in logs/history/ after --log):")  # fmt: skip
+    return ["", said, *(f"- {lessons.describe(lesson)}" for lesson in missing)]
+
+
 def weekly(logs, store, now: datetime) -> str:
     """One page on the week up to `now`. `store` is where lessons are kept; a report never creates it."""
     with _opened(logs) as opened:
         requests, cards = _read(opened)
+        given = {db.run_of(conn) or name for name, conn in opened}
     requests = [r for r in requests if r.ts < now and r.outcome != "ignored"]
     taught = lessons.listed(lessons.open_store(store)) if store and Path(store).is_file() else []
     week_start = now - WEEK
@@ -410,6 +423,7 @@ def weekly(logs, store, now: datetime) -> str:
     out += ["", f"Waiting past the deadline now, however old: {', '.join(overdue) or 'none'}", "", NO_RATE]
     out += ["", REOPENED_MEANS]
     out += ["", "## Failures", "", *_failure_table(requests, reopened, taught, week_start)]
+    out += _unseen(taught, given)
     waiting = [lesson for lesson in taught if lesson.status == "proposed"]
     decided = [lesson for lesson in taught if lesson.status in ("approved", "rolled_back")
                and week_start <= datetime.fromisoformat(lesson.decided_at) < now]  # fmt: skip

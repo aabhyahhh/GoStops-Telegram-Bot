@@ -144,6 +144,9 @@ in [SPEC.md](SPEC.md), section 12a.
 ### Show the loop in Telegram
 
 Needs `AGENT_VERSION=v2` and your own ID in `mock/staff.local.json` as an approver (`a1` in the example above).
+If your entry there says `"role": "staff"`, `correct` answers "only an approver of H1 can do this" and your taps
+on approval cards are refused too. Set the role to `approver` (and `hostel` to `*`), then restart the bot: it
+reads that file when it starts.
 
 1. Start the bot. If `python -m agent.lessons list` shows an **approved** or **proposed** lesson for `library`
    from before, roll it back or reject it first.
@@ -174,7 +177,8 @@ so that the upload is stuck again. Lessons you rolled back do not get in the way
 .venv/bin/python -m eval.report weekly --log gostops-live.db
 ```
 
-Earlier runs of the bot are kept in `logs/history/`: name them after `--log` too, as many as you like.
+Earlier runs of the bot are kept in `logs/history/`: name them after `--log` too, as many as you like. The Fix
+column only knows the logs it is given, so the page lists any lesson that came from a log you left out.
 
 One page on the last 7 days against the 7 before, the failures and what has been done about each, and the lessons
 waiting for approval. `--out FILE` writes it to a file. It also marks, in each log, the changes that were undone or

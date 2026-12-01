@@ -581,3 +581,49 @@ def test_two_runs_are_told_apart_and_a_log_without_a_mark_goes_by_its_name():
     db.mark_run(one)
     db.mark_run(two)
     assert db.run_of(one) and db.run_of(one) != db.run_of(two)
+
+
+# --- found on rechecking: the Fix column only knows the logs it is given ------------------------------------
+
+UNSEEN = "made from a log not given here"
+
+
+def two_runs(new_log, tmp_path, status="approved"):
+    """A lesson made in an earlier run, and the same trouble in the running bot's log."""
+    old, first = new_log("live-old.db")
+    db.mark_run(first)
+    row(first, at(20), outcome="asked", intent="id_upload_issue")
+    store = lessons.open_store(tmp_path / "lessons.db")
+    lesson(store, status, log=db.run_of(first), decided=None if status == "proposed" else at(19))
+    live, second = new_log("gostops-live.db")
+    db.mark_run(second)
+    row(second, at(1), outcome="asked", intent="id_upload_issue", feedback="down")
+    return old, live, tmp_path / "lessons.db"
+
+
+@pytest.mark.parametrize("status", ["proposed", "approved"])
+def test_a_lesson_whose_log_was_not_given_is_named(new_log, tmp_path, status):
+    _, live, store = two_runs(new_log, tmp_path, status)
+    text = weekly(live, store=store)
+    below = text.split("## Failures", 1)[1].split("\n## ", 1)[0]
+    assert UNSEEN in below and "lesson 1" in below and "library" in below and "logs/history/" in below
+
+
+def test_nothing_is_said_when_the_lessons_log_is_given(new_log, tmp_path):
+    old, live, store = two_runs(new_log, tmp_path)
+    assert UNSEEN not in weekly(old, live, store=store)
+
+
+@pytest.mark.parametrize("status", ["rejected", "rolled_back"])
+def test_a_lesson_that_is_no_longer_a_fix_is_not_mentioned(new_log, tmp_path, status):
+    _, live, store = two_runs(new_log, tmp_path, status)
+    assert UNSEEN not in weekly(live, store=store)
+
+
+def test_a_lesson_from_a_log_with_no_requests_to_show_is_not_called_unseen(new_log, tmp_path):
+    """The log was given; it only has nothing in the weeks looked at."""
+    path, conn = new_log("gostops-live.db")
+    db.mark_run(conn)
+    store = lessons.open_store(tmp_path / "lessons.db")
+    lesson(store, "approved", log=db.run_of(conn), decided=at(1))
+    assert UNSEEN not in weekly(path, store=tmp_path / "lessons.db")

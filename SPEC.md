@@ -362,7 +362,8 @@ again within 24 h of a resolved one; two separate charges in a day count too). F
 error label (only a person's; otherwise `unlabelled`) and tool, with the fix status: none, lesson proposed, lesson
 approved, or **fix did not work** when one of the group came 14 days or more after the approval. A recurrence joins
 its group only once a person has labelled it. Each run of the bot marks its log, so a lesson stays with the request
-it came from after the file is renamed at the next start; a log with no mark goes by its file name. It reports no
+it came from after the file is renamed at the next start; a log with no mark goes by its file name. The Fix column
+only knows the logs given, so the page lists each lesson, waiting or approved, that came from a log left out. It reports no
 wrong-action rate: the live log has no answer key.
 
 **Alerts** (`python -m eval.report alerts`; the bot posts each new one to the optional `DEV_CHAT_ID`, checked every
