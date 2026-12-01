@@ -88,6 +88,11 @@ forwarded message is never acted on by itself: the reply lists how it was read a
 /yes
 ```
 
+**When the model is down**, your message is saved and the agent says so. It is retried before anything newer and
+every 60 seconds, and runs under the same rules on the booking as it is then. After 30 minutes a person gets it and
+the agent never runs it. If you send "mat karo" or "cancel" meanwhile, none of your waiting messages runs. Saved
+messages are lost if the bot restarts, because its mock database is rebuilt.
+
 **Editing a message the agent already acted on** changes nothing. If the edit raised a charge, the reply says
 `If the total should be Rs 300, say so`; your `haan` then adds only the difference, within 30 minutes and only if
 the bill has not changed meanwhile. If it lowered the charge, it points to `undo`.

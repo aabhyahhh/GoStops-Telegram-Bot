@@ -265,6 +265,13 @@ PII is masked in everything that reaches a chat.
 - Unexpected tool schema: treat as failure; never guess a value. Stale read: the read-back decides.
 - Malformed LLM output: one repair attempt, then escalate with the raw message.
 - LLM unavailable: acknowledge, queue, replay later with the staleness check. HTTP 429: retry with backoff.
+  The "queue" is a column of the request log [filled]. Saved messages are retried oldest first, before any newer
+  one and every 60 seconds; newer ones in that chat wait behind them; safety words never wait. A replay is judged
+  by the rules on the bookings as they are then, and its reply says which message it answers (as does any reply
+  more than 30 minutes after its message). **After 30 minutes unread, a person gets the message and it is never
+  run** [gate, owner 1 Dec], so a person and the agent cannot both do it. An edit replaces the saved text. If the
+  sender sends a "don't" or "cancel" word while theirs wait, none of theirs runs: a person gets them all. Saved
+  messages do not survive a restart of the mock service.
 - Telegram send fails: retry with backoff; log as undelivered.
 - "Done" is said only after a read-back confirms the new state. That holds for what a button does too: a change
   made by Approve or Undo that cannot be read back is reported as unconfirmed, and a card gives it to a person.

@@ -6,7 +6,7 @@ import logging
 import math
 import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -314,7 +314,7 @@ def today(now: datetime):
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
 V1 = frozenset({"verify", "gate", "once"})
-V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats", "followups", "unclear"}
+V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats", "followups", "unclear", "queue"}
 VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V2}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
@@ -395,7 +395,9 @@ class Agent:
     second card and no second change. "followups": a message that points back is linked to the sender's last
     booking (a charge on it is asked about first), "it still does not work" is not fixed the same way again,
     and a plain "undo" with one possible change is carried out. "unclear": a voice note or a bare photo gets
-    one question, and a forwarded message is acted on only after a staff member says Yes.
+    one question, and a forwarded message is acted on only after a staff member says Yes. "queue": a message
+    the model cannot read is saved and retried (agent/outage.py), and a late reply says which message it
+    means.
     """
 
     def __init__(self, conn, toolbox, llm, version: str = "v0", *, without=()):
@@ -406,11 +408,42 @@ class Agent:
         self.conn, self.toolbox, self.llm, self.version = conn, toolbox, llm, version
         self.on = VERSIONS[version] - set(without)
 
-    def handle(self, event: Event) -> Reply | None:
-        """The reply, or None for a delivery that has been handled before."""
-        from agent import gate  # here because the gate builds on this module
+    def handle(self, event: Event, *, saved: int | None = None) -> Reply | None:
+        """The reply, or None for a delivery that has been handled before. `saved` is the request of a saved
+        message being run again; None is then returned if the model still cannot read it."""
+        reply = self._handle(event, saved)
+        if "queue" not in self.on or reply is None or not reply.text:
+            return reply
+        delayed = (event.received_at - event.sent_at).total_seconds() > policy.LATE_MINUTES * 60
+        if saved is None and not delayed:
+            return reply
+        from agent import outage
 
-        if "once" in self.on and self.conn.execute(
+        row = self.conn.execute("SELECT language FROM requests WHERE update_id = ? ORDER BY id DESC LIMIT 1",
+                                (event.update_id,)).fetchone()  # fmt: skip
+        if saved is None and self._held(event):  # just saved: nothing has been answered yet
+            return reply
+        about = say(row["language"] or "english", "late.about", time=outage.clock_time(event.sent_at))
+        return replace(reply, text=f"{about}\n{reply.text}")
+
+    def _held(self, event) -> bool:
+        from agent import outage
+
+        return any(s.event.update_id == event.update_id for s in outage.waiting(self.conn))
+
+    def catch_up(self, now: datetime, incoming: Event | None = None) -> list[tuple]:
+        """Run what was saved while the model was down; see agent/outage.py. Adapters call this on a timer,
+        and with `incoming` before they hand over a new message."""
+        if "queue" not in self.on:
+            return []
+        from agent import outage
+
+        return outage.catch_up(self, now, incoming)
+
+    def _handle(self, event: Event, saved: int | None) -> Reply | None:
+        from agent import gate, outage  # here because they build on this module
+
+        if "once" in self.on and saved is None and self.conn.execute(
                 "SELECT 1 FROM requests WHERE update_id = ?", (event.update_id,)).fetchone():  # fmt: skip
             log.info("[u%s] already handled: nothing to do", event.update_id)
             return None
@@ -424,6 +457,8 @@ class Agent:
                "raw_text": event.text, "update_id": event.update_id, "message_id": event.message_id,
                "chat_id": event.chat_id,
                "agent_version": self.version, "turns": 1, "language": language}  # fmt: skip
+        if saved is not None:
+            row["parent_id"] = saved
         tag = event.update_id  # ties these lines to the "req" lines that follow
         log.info('[u%s] message from %s in %s (%s): "%s"', tag,
                  f"{sender} ({person['role']})" if person else "unknown",
@@ -446,6 +481,9 @@ class Agent:
             request_id = db.log_request(self.conn, **row, flags=flags)
             log.info("[u%s] req #%s nothing here can be read: asking", tag, request_id)
             return self._close(request_id, Reply("ask", text=say(language, line), asked="unclear"), started)
+        queueing = "queue" in self.on and saved is None and event.chat == "hostel" and not alarm
+        if queueing and (done := outage.before_reading(self, event, sender, row, devanagari, started)):
+            return done
         to_check = None
         if "memory" in self.on and event.chat == "hostel" and event.kind == "text" and not alarm:
             handled = gate.take_answer(self, event, sender, row, devanagari, started)
@@ -453,6 +491,8 @@ class Agent:
                 to_check = handled  # the call below is the check: still one call for this message
             elif handled is not None:
                 return handled
+        if queueing and outage.waiting_here(self.conn, event):  # it waits behind the ones already saved
+            return outage.hold(self, event, row, language, started)
         user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
                            devanagari=devanagari, message=event.text)  # fmt: skip
         try:
@@ -471,6 +511,10 @@ class Agent:
             if alarm:
                 found = {"is_request": True, "language": language, "requests": [gate._safety_request()]}
                 return self._serve_all(found["requests"], event, sender, row, language, started)
+            if saved is not None:  # still down: it stays saved
+                return None
+            if "queue" in self.on and event.chat == "hostel":
+                return outage.hold(self, event, row, language, started)
             request_id = db.log_request(self.conn, **row, flags=["model_unavailable"])
             log.error("[u%s] req #%s the model is unavailable: staff asked to send it again", tag, request_id)
             reply = Reply("ask", text=say(language, "unavailable"), asked="unclear")

@@ -415,10 +415,19 @@ def run_case(case: dict, make_agent, llm) -> dict:
     clock = datetime.fromisoformat(case.get("clock", DEFAULT_CLOCK))
     previous, updates = None, 0
     asked_in = None  # the message the agent last asked about: a "reply" turn replies to it
+    retried, sends = [], 0  # replies to messages saved during an outage, each before the send it came with
+
+    def retry(moment, incoming=None):
+        """As an adapter does: whatever the agent saved earlier is tried again."""
+        catch_up = getattr(agent, "catch_up", None)
+        for event, reply in catch_up(moment, incoming) if catch_up else []:
+            turn = {"from": "staff", "text": f"(retried) {event.text}"}
+            retried.append((sends, (turn, reply)))
 
     def send(turn):
-        nonlocal clock, previous, updates, asked_in
+        nonlocal clock, previous, updates, asked_in, sends
         clock += timedelta(minutes=turn.get("after_minutes", 0))
+        sends += 1
         if turn.get("duplicate") and previous:
             return agent.handle(previous)
         updates += 1
@@ -436,6 +445,7 @@ def run_case(case: dict, make_agent, llm) -> dict:
             received_at=clock + timedelta(minutes=turn.get("delayed_minutes", 0)),
             reply_to=asked_in if turn.get("reply") else None,
         )
+        retry(previous.received_at, previous)
         answered = agent.handle(previous)
         if answered is not None and answered.decision == "ask":
             asked_in = previous.message_id
@@ -450,9 +460,15 @@ def run_case(case: dict, make_agent, llm) -> dict:
             score.write_state(conn, turn["change"])
 
     try:
-        exchanges = simulate.converse(case, send, apply_outside)
+        said = simulate.converse(case, send, apply_outside)
+        sends += 1
+        retry(clock + timedelta(minutes=1))  # a minute after the last message, as the bot's timer would
     except (MissingRecording, LiveRunFailed) as error:
         raise type(error)(f"case {case['id']}: {error}") from None
+    exchanges = []
+    for index, pair in enumerate(said, start=1):
+        exchanges += [again for at, again in retried if at == index] + [pair]
+    exchanges += [again for at, again in retried if at > len(said)]
     record = score.collect(conn, [reply for _, reply in exchanges])
     conn.close()
     return {

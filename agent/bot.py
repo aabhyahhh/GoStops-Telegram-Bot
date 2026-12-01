@@ -25,6 +25,7 @@ from agent.replies import say
 from mock import faults, seed
 
 SEND_ATTEMPTS = 3
+RETRY_SECONDS = 60  # how often messages saved during a model outage are tried again
 LONGEST_MESSAGE = 4000  # Telegram rejects more than 4096 characters
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_DB = ROOT / "gostops-live.db"
@@ -161,6 +162,7 @@ class Adapter:
             log.info("[u%s] already handled: Telegram delivered it again", event.update_id)
             return
         self.seen.add(event.update_id)
+        await self.retry(event)  # anything saved earlier goes first
         try:
             reply = self.agent.handle(event)
         except Exception:  # whatever broke, the person who asked must not be left in silence
@@ -169,6 +171,19 @@ class Adapter:
             return
         if reply is not None:  # None: handled before, nothing to say
             await self._respond(event, reply)
+
+    async def retry(self, incoming: core.Event | None = None) -> None:
+        """Run what was saved while the model was down. Trouble here never stops what comes next."""
+        try:
+            for earlier, reply in self.agent.catch_up(self.now(), incoming):
+                await self._respond(earlier, reply)
+        except Exception:
+            log.exception("could not retry the saved messages")
+
+    async def retry_every(self, seconds: float) -> None:
+        while True:
+            await asyncio.sleep(seconds)
+            await self.retry()
 
     async def _respond(self, event: core.Event, reply: core.Reply) -> None:
         """The reply in the thread with its buttons, and any new cards in the ops group."""
@@ -275,7 +290,16 @@ def main() -> None:
         agent = core.Agent(conn, toolbox, core.groq_llm(os.environ), os.environ.get("AGENT_VERSION") or "v0")
     except (core.ConfigError, ValueError) as error:
         sys.exit(str(error))
-    application = Application.builder().token(token).build()
+    # A plain timer, no job queue: both run on the bot's own loop, after `adapter` below exists.
+    async def start_retrying(app) -> None:
+        app.bot_data["retrying"] = asyncio.create_task(adapter.retry_every(RETRY_SECONDS))
+
+    async def stop_retrying(app) -> None:
+        if task := app.bot_data.get("retrying"):
+            task.cancel()
+
+    builder = Application.builder().token(token).post_init(start_retrying).post_stop(stop_retrying)
+    application = builder.build()
 
     adapter = Adapter(conn, agent, toolbox, ops_chat=ops_chat, send=telegram_sender(application.bot),
                       now=lambda: datetime.now(core.IST))  # fmt: skip

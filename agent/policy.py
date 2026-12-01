@@ -18,6 +18,8 @@ BOOKING_CHANGES_PER_HOUR = 5
 STAFF_CHANGES_PER_DAY = 30
 UNDO_MINUTES = 30
 QUESTION_MINUTES = 30  # how long a question waits for its answer (D36)
+GIVE_UP_MINUTES = 30  # a message the model still cannot read after this goes to a person [owner, 1 Dec]
+LATE_MINUTES = 30  # a reply this long after the message says which one it answers (SPEC section 7)
 # Questions only a button or Telegram's Reply can answer: yes, act on a forwarded message [owner, 1 Dec]. A
 # "haan" said into the chat must never do that.
 NEEDS_POINTING = {"forward_yes"}
@@ -150,11 +152,17 @@ def _has(said: str, value) -> bool:
 MUST_BE_SAID = {"locker_reset"}  # a reset cannot be undone (D3)
 
 
+def takes_back(text: str) -> bool:
+    """Whether the message has a word saying not to do something."""
+    said = said_plainly(text)
+    return any(re.search(word_pattern(word), said) for word in NOT_TO_BE_DONE)
+
+
 def says_what_to_do(intent: str, text: str) -> bool:
     """Whether the message has an action or problem word for this request, and no word saying not to."""
-    said = said_plainly(text)
-    if any(re.search(word_pattern(word), said) for word in NOT_TO_BE_DONE):
+    if takes_back(text):
         return False
+    said = said_plainly(text)
     return any(re.search(word_pattern(word), said) for word in ACTION_WORDS.get(intent, {}))
 
 

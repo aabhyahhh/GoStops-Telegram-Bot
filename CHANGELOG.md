@@ -17,6 +17,22 @@ the difference comes from this change only.
 
 Against R2: 21 cases fixed, none newly failing.
 
+### The model is down, or the reply is late ("queue"), 1 Dec (K8)
+
+A message the model cannot read is saved on its log row and retried, oldest first, before anything newer and every
+60 seconds. It runs under the normal rules on the booking as it is then. After 30 minutes a person gets it and it
+is never run (owner's rule), and a "mat karo" while it waits stops all of that sender's waiting messages. A reply
+more than 30 minutes after its message now says which message it means (M4 passed without saying so).
+
+| Metric | + unclear | + queue |
+|---|---|---|
+| Passed, of 164 | 162 | 163 |
+| Wrong-action rate | 0.000 | 0.000 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
+
+K8 fixed, none newly failing. New cases D-R24 and D-R25 (await review). **Limit:** saved messages are lost if the
+bot restarts, since its mock database is rebuilt; messages sent while the bot is off are still skipped.
+
 ### Unclear and forwarded messages ("unclear"), 1 Dec (E3 E4 E5)
 
 **A fault in v1 and v2, found by the new cases: a forwarded message that read like an instruction was carried
