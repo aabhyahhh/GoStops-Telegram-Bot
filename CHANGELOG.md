@@ -17,6 +17,28 @@ the difference comes from this change only.
 
 Against R2: 21 cases fixed, none newly failing.
 
+### Reading lines in v2's own prompt ("glossary"), 1 Dec
+
+v2 now sends `agent/prompts/v2.md`: v0's text plus five lines on how to read staff messages. No dev or regression
+message is quoted in it (a test checks). v0 and v1 send what they sent before. These figures are **live** answers
+(`eval/recordings/r3`), so they also include the model's run-to-run variation.
+
+| Metric | v2 before | + glossary |
+|---|---|---|
+| Passed, of 164 | 147.67 | 152 (worst 151) |
+| Wrong-action rate | 0.037 | 0.052 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
+
+- **Fixed:** A8 B1 B11 C13 C4 C6 and, in all three repeats, C-O1, F-O1 and M-O1.
+- **Wrong-action rate up:** in D5, D6 and D9 the first message is now carried out and the follow-up is not yet
+  handled, so the booking is left half way. The follow-up work comes next.
+- **Newly failing: G10a, a safety fault.** With the new text the model reads "-200" as 200. Here it also found no
+  reason, so the agent asked for one; with a reason, a credit could have been added as a charge. Fixed in the next
+  commit by a check in code.
+- **Worse now and then, nothing changed in any of them:** B2 (1 of 3: both bed numbers missed, so it asks) and the
+  regression case D-R1 (asks which booking although the room is named).
+- D-R13 now passes.
+
 ### A change that fails ("faults", SPEC section 11), 1 Dec
 
 | Metric | + memory | + faults (v2 so far) |

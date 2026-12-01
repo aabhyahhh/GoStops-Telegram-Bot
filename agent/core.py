@@ -290,8 +290,9 @@ def understanding_schema() -> dict:
 
 
 def system_prompt(version: str = "v0") -> str:
-    """The same text for v0 and v1, so v1 can replay v0's recordings and only the code differs (D11)."""
-    template = (PROMPTS / "v0.md").read_text()
+    """The same text for v0 and v1, so v1 can replay v0's recordings and only the code differs (D11). "v2" is
+    that text with a few lines added on how to read staff messages."""
+    template = (PROMPTS / ("v2.md" if version == "v2" else "v0.md")).read_text()
     intents = "\n".join(f"  {name}: {description}" for name, description in INTENTS.items())
     listed = "\n".join(f"- {s['name']}({', '.join(s['args'])}): {s['description']}" for s in tool_schemas())
     return template.replace("{intents}", intents).replace("{tools}", listed)
@@ -313,7 +314,7 @@ def today(now: datetime):
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
 V1 = frozenset({"verify", "gate", "once"})
-VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V1 | {"lookup", "memory", "faults"}}
+VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V1 | {"lookup", "memory", "faults", "glossary"}}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 STRICTEST_FIRST = ("escalate", "confirm", "refuse", "ask", "act", "ignore")
@@ -444,7 +445,8 @@ class Agent:
         user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
                            devanagari=devanagari, message=event.text)  # fmt: skip
         try:
-            found = understand(self.llm, system_prompt(self.version), user, understanding_schema())
+            prompt = system_prompt("v2" if "glossary" in self.on else "v0")
+            found = understand(self.llm, prompt, user, understanding_schema())
         except MalformedOutput as failure:
             alarm = alarm or (gated and gate.unreadable_but_urgent(event.text, failure.raw))
             request_id = db.log_request(self.conn, **row, flags=["malformed_model_output"])

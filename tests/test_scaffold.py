@@ -43,7 +43,7 @@ def test_layout_packages_are_importable(package):
     assert Path(module.__file__).parent == ROOT / package
 
 
-@pytest.mark.parametrize("target", ["r3", "heldout", "stress"])
+@pytest.mark.parametrize("target", ["heldout", "stress"])
 def test_unbuilt_make_targets_fail_loudly(target):
     result = subprocess.run(["make", target], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode != 0, f"stub target {target} must not report success"
@@ -75,3 +75,11 @@ def test_r2_runs_v1_on_r1s_answers_and_records_only_what_is_new_somewhere_else()
                  "--base eval/recordings/r1", "--out runs/r2", "eval.report run runs/r2"):
         assert part in commands, part
     assert "--live" not in commands and "--live" in planned("r2", "LIVE=1")
+
+
+def test_r3_replays_v2_from_its_own_answers():
+    commands = planned("r3")
+    for part in ("--agent v2", "--set dev", "--repeat 3", "--recordings eval/recordings/r3", "--out runs/r3",
+                 "eval.report run runs/r3"):
+        assert part in commands, part
+    assert "--live" not in commands and "--base" not in commands and "--live" in planned("r3", "LIVE=1")

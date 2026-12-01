@@ -390,7 +390,8 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
 - **v1** adds the policy gate, entity validation, scope, idempotency, read-back verify, reply-from-result,
   data/instruction isolation and the approval flow.
 - **v2** adds required-field schemas, glossary and few-shot drawn from real failures, multi-turn state,
-  duplicate detection, noise gate, stale handling and fault paths.
+  duplicate detection, noise gate, stale handling and fault paths. Its glossary is a few general lines in its own
+  prompt file (`agent/prompts/v2.md`), so v0's and v1's recorded answers still replay.
 - One code path; versions are switches.
 
 ## 16. Out of scope

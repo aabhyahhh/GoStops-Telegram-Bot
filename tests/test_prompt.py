@@ -6,6 +6,8 @@ import pytest
 
 from agent import core, policy, tools
 from eval import run
+from tests.test_pipeline import understood
+from tests.test_v1 import desk
 
 SPEC = (Path(__file__).resolve().parent.parent / "SPEC.md").read_text()
 
@@ -90,17 +92,19 @@ def test_the_model_reports_every_fact_the_policy_will_need():
         assert fact in core.system_prompt(), f"the prompt never explains {fact}"
 
 
-def test_the_prompt_is_complete_and_short():
-    prompt = core.system_prompt()
+@pytest.mark.parametrize("version, words", [("v0", 750), ("v2", 920)])  # v2 adds its reading lines
+def test_the_prompt_is_complete_and_short(version, words):
+    prompt = core.system_prompt(version)
     assert "{" not in prompt and "}" not in prompt
     assert all(name in prompt for name in [*names(), *core.INTENTS])
-    assert len(prompt.split()) < 750
+    assert len(prompt.split()) < words
 
 
 @pytest.mark.parametrize("rule", [r"\b500\b", r"2,?000", r"\bapprover\b", r"cumulative", r"different.gender",
                                   r"\bT[0-3]\b", r"rate limit", r"30 minutes"])  # fmt: skip
 def test_permission_rules_live_in_code_not_in_the_prompt(rule):
-    assert not re.search(rule, core.system_prompt(), re.IGNORECASE)
+    for version in ("v0", "v2"):
+        assert not re.search(rule, core.system_prompt(version), re.IGNORECASE)
 
 
 def test_the_message_is_fenced_off_as_data():
@@ -117,3 +121,33 @@ def test_the_prompt_carries_what_code_already_knows():
     text = core.user_prompt(role="management", kind="voice", devanagari=True, message="")
     for fact in ["management", "voice", "Devanagari", "no text"]:
         assert fact in text
+
+
+# --- v2's reading lines ("glossary") -----------------------------------------------------------------------
+
+
+def test_v2_only_adds_lines_to_v0():
+    """v0 and v1 share one text so that v1 can replay v0's recordings (D11)."""
+    old, new = core.system_prompt("v0"), core.system_prompt("v2")
+    assert old == core.system_prompt("v1") != new
+    remaining = iter(new.splitlines())
+    assert all(any(line == other for other in remaining) for line in old.splitlines())
+
+
+def test_no_case_message_is_in_the_v2_prompt():
+    """A prompt that quotes the messages it is scored on would be memorising them."""
+    prompt = f" {run._normalised(core.system_prompt('v2'))} "
+    cases = run.load_cases(run.CASES_DIR / "dev.jsonl", run.CASES_DIR / "regression.jsonl")
+    for case in cases:
+        for turn in case["turns"]:
+            text = run._normalised(turn["text"])
+            assert len(text.split()) < 3 or f" {text} " not in prompt, case["id"]
+
+
+@pytest.mark.parametrize("version, without, sent", [
+    ("v2", (), "v2"), ("v2", ("glossary",), "v0"), ("v1", (), "v0"),
+])  # fmt: skip
+def test_which_prompt_each_version_sends(version, without, sent):
+    built = desk(understood(), version=version, without=without)
+    built.say("good morning")
+    assert built.asked[0][0]["content"] == core.system_prompt(sent)
