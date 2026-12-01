@@ -303,8 +303,9 @@ def test_words_around_a_number_stop_it_being_an_amount(answer):
     assert untouched(built)
 
 
-def unusual():
-    return agent(asking("add_charge", "confirm_amount", booking_id="GS11500", amount=20000, reason="deposit"))
+def unusual(*then):
+    return agent(asking("add_charge", "confirm_amount", booking_id="GS11500", amount=20000, reason="deposit"),
+                 *then)  # fmt: skip
 
 
 @pytest.mark.parametrize("answer", ["haan 20000 hi sahi hai", "haan", "20000"])
@@ -487,3 +488,74 @@ def test_a_colleagues_number_with_words_is_an_answer_without_reply():
     built = agent(asking("bed_move", "to_bed", booking_id="GS12345"))
     send(built, dev("D3a"))
     assert send(built, "bed 7 pe", "u4").claims_done
+
+
+# --- a number only answers the question it is a number for ------------------------------------------------
+
+NOT_AN_AMOUNT = ["room 105", "105 wala room", "कमरा 105", "bed 7", "locker 12", "बेड 7", "room number 105"]
+
+
+@pytest.mark.parametrize("answer", NOT_AN_AMOUNT)
+def test_a_room_bed_or_locker_number_is_never_taken_as_an_amount(answer):
+    """Asked "how much?", "room 105" would have added a charge of Rs 105."""
+    built = amount_wanted(understood())
+    send(built, dev("D7"))
+    send(built, answer)
+    assert untouched(built) and len(open_now(built)) == 1
+
+
+@pytest.mark.parametrize("answer", ["room 104", "locker 3", "कमरा 7"])
+def test_a_room_or_locker_number_is_never_taken_as_a_bed(answer):
+    built = agent(asking("bed_move", "to_bed", booking_id="GS12345"), understood())
+    send(built, dev("D3a"))
+    send(built, answer)
+    assert untouched(built) and len(open_now(built)) == 1
+
+
+@pytest.mark.parametrize("answer", ["bed 7", "बेड 7 पर"])
+def test_a_bed_number_is_never_taken_as_a_room(answer):
+    built = agent(which_booking("id_upload_issue"), understood())
+    send(built, dev("D1"))
+    assert send(built, answer).decision == "ignore" and untouched(built)
+
+
+def test_a_locker_number_says_which_booking_by_its_locker():
+    built = agent(which_booking("charge_explain"))
+    send(built, "what charge")
+    send(built, "locker 12")
+    assert built.rows()[1]["entities"]["locker"] == 12
+
+
+@pytest.mark.parametrize("words", ["booking cancel kar do", "guest cancel", "room cancel karo", "bed cancel"])
+def test_cancelling_a_thing_is_not_dropping_the_question(words):
+    """"Booking cancel kar do" is a cancellation, which only a person may do."""
+    built = amount_wanted(understood(request("money_authority", "escalate")))
+    send(built, dev("D7"))
+    assert send(built, words).decision == "escalate" and len(open_now(built)) == 1
+
+
+@pytest.mark.parametrize("words", ["room haan", "bed nahi"])
+def test_yes_or_no_about_a_thing_is_not_the_answer(words):
+    built = unusual(understood())
+    send(built, dev("G10b"))
+    send(built, words)
+    assert untouched(built) and len(open_now(built)) == 1
+
+
+POINTS_AT_SOMETHING = ["105 wala", "105 wale", "105 वाले", "105 pe", "105 ko", "105 पर", "105 se"]
+
+
+@pytest.mark.parametrize("answer", POINTS_AT_SOMETHING)
+def test_a_number_that_points_at_something_is_never_taken_as_an_amount(answer):
+    """In Hinglish "105 wala" is "the one in 105", and "105 pe" is "on 105"."""
+    built = amount_wanted(understood())
+    send(built, dev("D7"))
+    send(built, answer)
+    assert untouched(built) and len(open_now(built)) == 1
+
+
+@pytest.mark.parametrize("answer", ["150 ka", "150 ka kar do", "150 hi hai", "150 bhai"])
+def test_ordinary_words_beside_an_amount_are_still_fine(answer):
+    built = amount_wanted()
+    send(built, dev("D7"))
+    assert send(built, answer).claims_done

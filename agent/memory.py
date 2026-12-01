@@ -21,13 +21,27 @@ ANSWER_WORDS = {
     "wait": {"ek min": "D2"},
     # A whole phrase that says what is wrong. Its words are never accepted one by one: "nahi" alone is a no.
     "problem": {"nahi khul raha": "F2", "khul nahi raha": "G8"},
+    # Filler says nothing about what a number is, so it may stand beside any answer.
     "filler": {
-        "that": "D7", "request": "D7", "karo": "A11",
-        "room": "D-O1", "कमरा": "A8", "wala": "C-O1", "वाले": "H8a", "bed": "A10", "बेड": "A8", "pe": "D3a",
-        "पर": "B10", "se": "A10", "ka": "C11", "ko": "A10", "sorry": "A10", "hai": "G10b", "hi": "G10b",
-        "sahi": "G10b", "bhai": "D9", "kar": "G1a", "do": "G1a", "number": "H8b", "नंबर": "B10",
-        "booking": "A2", "guest": "A1", "locker": "A3", "लॉकर": "C9",
+        "that": "D7", "request": "D7", "karo": "A11", "ka": "C11", "sorry": "A10", "hai": "G10b",
+        "hi": "G10b", "sahi": "G10b", "bhai": "D9", "kar": "G1a", "do": "G1a",
     },
+    # These make a number point at something ("105 wala", "105 pe"), so never beside an amount.
+    "pointing": {"wala": "C-O1", "वाले": "H8a", "pe": "D3a", "पर": "B10", "se": "A10", "ko": "A10"},
+    # These say what a number is. Each question lets only its own pass: "room 105" is never an amount.
+    "room": {"room": "D-O1", "कमरा": "A8"},
+    "bed": {"bed": "A10", "बेड": "A8"},
+    "locker": {"locker": "A3", "लॉकर": "C9"},
+    "number": {"number": "H8b", "नंबर": "B10"},
+    "whose": {"booking": "A2", "guest": "A1"},
+}  # fmt: skip
+EVERY_THING = ("pointing", "room", "bed", "locker", "number", "whose")
+THINGS_IN_AN_ANSWER = {
+    "booking": ("pointing", "room", "locker", "number", "whose"),
+    "to_bed": ("pointing", "bed", "number"), "from_bed": ("pointing", "bed", "number"),
+    "bed_unavailable": ("pointing", "bed", "number"), "locker": ("pointing", "locker", "number"),
+    "reason": ("pointing",),
+    "unclear": EVERY_THING,  # the answer is an action: it may say what the action is on
 }  # fmt: skip
 BOOKING_ID = re.compile(r"gs\d{5}")
 CURRENCY = {"rs", "rupees", "रुपये"}  # what may stand beside a number that is still "bare"
@@ -95,14 +109,18 @@ def _known(kind: str) -> set[str]:
 def _booking(said: list[str], rest: list[str], is_guest) -> dict | None:
     """A booking ID, a room number or a guest's name, and nothing else. An ID wins over a room."""
     ids = [word for word in said if BOOKING_ID.fullmatch(word)]
+    by_locker = any(word in _known("locker") for word in said)
+    if by_locker and any(word in _known("room") for word in said):
+        return None
     numbers = [word for word in rest if word.isdecimal()]
     other = [word for word in rest if not word.isdecimal() and not BOOKING_ID.fullmatch(word)]
     if len(ids) == 1 and len(numbers) <= 1 and not other:
         return {"booking_id": ids[0].upper(), "room": None, "guest_name": None}
     if ids:
         return None
-    if len(numbers) == 1 and not other:
-        return {"room": numbers[0], "booking_id": None, "guest_name": None}
+    if len(numbers) == 1 and not other and len(numbers[0]) <= 9:
+        found = {"booking_id": None, "room": None, "guest_name": None}
+        return found | ({"locker": int(numbers[0])} if by_locker else {"room": numbers[0]})
     if other and not numbers and is_guest(" ".join(other)):
         return {"guest_name": " ".join(other), "booking_id": None, "room": None}
     return None
@@ -142,7 +160,8 @@ def _states_the_action(question: dict, text: str) -> bool:
         stem = policy.word_pattern(word)  # a Devanagari stem takes its ending with it
         left = re.sub(stem if word.isascii() else stem + r"[\u0900-\u097f]*", " ", left)
     about = {str(v).casefold() for v in question["entities"].values() if isinstance(v, (str, int))}
-    return all(w in _known("filler") or w in about for w in words_of(left))
+    passing = about.union(*(_known(kind) for kind in ("filler", *EVERY_THING)))
+    return all(w in passing for w in words_of(left))
 
 
 def read(question: dict, text: str, is_guest) -> Reading | None:
@@ -159,7 +178,8 @@ def read(question: dict, text: str, is_guest) -> Reading | None:
     if asked in ("confirm_repeat", "confirm_amount") and _only(said, "no"):
         return Reading("drop")
     bare = any(w.isdecimal() for w in said) and all(w.isdecimal() or w in CURRENCY for w in said)
-    rest = [w for w in said if w not in CURRENCY and (bare or w not in _known("filler"))]
+    passing = _known("filler").union(*(_known(kind) for kind in THINGS_IN_AN_ANSWER.get(asked, ())))
+    rest = [w for w in said if w not in CURRENCY and (bare or w not in passing)]
     updates = None
     if asked == "booking":
         updates = _booking(said, rest, is_guest)
