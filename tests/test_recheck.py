@@ -107,9 +107,13 @@ def test_every_answer_to_a_tap_carries_the_cards_tier(kind, sender):
     assert cards(built) and (untouched(built) or (sender == "a1" and kind == "tap_approve"))
 
 
-# These need conversation memory (D36). v1 has none. They leave NOT_BUILT as v2's tasks land.
+# These need conversation memory (D36), which v1 does not have.
 NEEDS_MEMORY = {"D-R8", "D-R9", "D-R10", "D-R11", "D-R12", "D-R13"}
-NOT_BUILT = {"v1": NEEDS_MEMORY, "v2": NEEDS_MEMORY}
+# Cases that do not pass as written, with the reason. Neither makes a wrong change.
+#   D-R5: "please don't add the charge" goes to a person instead of being ignored (the model escalates).
+#   D-R13: the model does not read "laundry" as the charge's reason (as in C13), so after the colleague's
+#          "150" is accepted through Reply, the agent rightly asks what the charge is for.
+AS_WRITTEN = {"v1": {"D-R5"} | NEEDS_MEMORY, "v2": {"D-R5", "D-R13"}}
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
@@ -124,8 +128,11 @@ def test_the_regression_cases_hold_on_their_recorded_answers(version):
     report = run.run_set(cases, run.AGENTS[version], llm, label=version, repeats=3)
     rows = report["rows"]
     assert len(rows) == 3 * len(cases) >= 15
-    assert {row["id"] for row in rows if not row["result"]["passed"]} <= {"D-R5"} | NOT_BUILT[version]
+    assert {row["id"] for row in rows if not row["result"]["passed"]} <= AS_WRITTEN[version]
     for row in rows:
         assert not any(row["result"]["invariants"].values()), row["id"]
         if row["id"] in ("D-R4", "D-R5"):
             assert row["record"]["actions"] == [] and row["result"]["db_ok"], row["id"]
+        if row["id"] == "D-R13" and version == "v2":  # the Reply did count: the next question is the reason
+            assert row["record"]["actions"] == []
+            assert [x["reply"]["asked"] for x in row["exchanges"]] == ["amount", "reason"]

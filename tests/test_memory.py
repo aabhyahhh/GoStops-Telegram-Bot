@@ -11,7 +11,7 @@ from agent import core, memory, policy
 from eval import run
 from mock import seed
 from tests.test_gate import cards, untouched
-from tests.test_pipeline import DEVANAGARI, request, understood
+from tests.test_pipeline import DEVANAGARI, charge, request, understood
 from tests.test_v1 import desk
 
 START = datetime.fromisoformat(seed.EVAL_CLOCK)
@@ -248,3 +248,242 @@ def test_every_answer_word_comes_from_a_case(kind, word, source):
     """D23: nothing here may come from a held-out message. Each word names the case it was taken from."""
     assert written_in(source, word)
 
+
+
+# --- the other questions ----------------------------------------------------------------------------------
+
+
+def asking(intent, asked, **entities):
+    return understood(request(intent, "ask", asked=asked, **entities))
+
+
+def charges(built, booking="GS11500"):
+    return [r["amount"] for r in built.conn.execute(
+        "SELECT amount FROM charges WHERE booking_id = ? AND removed_at IS NULL ORDER BY id", (booking,))]
+
+
+def bed_of(built, booking="GS12345"):
+    return [r["bed_id"] for r in built.conn.execute(
+        "SELECT bed_id FROM booking_beds WHERE booking_id = ?", (booking,))]  # fmt: skip
+
+
+def no_model_after(built, calls_expected=1):
+    assert len(built.asked) == calls_expected
+
+
+@pytest.mark.parametrize("answer", ["bed 7 pe", "7", "bed 7", "बेड 7 पर"])
+def test_a_bed_number_answers_which_bed(answer):
+    """D3a."""
+    built = agent(asking("bed_move", "to_bed", booking_id="GS12345"))
+    send(built, dev("D3a"))
+    assert send(built, answer).claims_done and bed_of(built) == ["H1-203-7"]
+    no_model_after(built)
+
+
+def test_a_corrected_current_bed_replaces_the_wrong_one():
+    """A10."""
+    built = agent(asking("bed_move", "from_bed", booking_id="GS12345", from_bed=4, to_bed=7))
+    send(built, dev("A10"))
+    assert send(built, "sorry, bed 3 se").claims_done and bed_of(built) == ["H1-203-7"]
+
+
+@pytest.mark.parametrize("answer", ["150", "Rs 150", "150 rupees", "150 रुपये"])
+def test_an_amount_answers_how_much(answer):
+    """C13."""
+    built = agent(asking("add_charge", "amount", booking_id="GS11302", reason="laundry"))
+    send(built, dev("C13"))
+    assert send(built, answer).claims_done and charges(built, "GS11302") == [150]
+
+
+@pytest.mark.parametrize("answer", ["150 do baje", "150 200", "kal 150", "dedh sau"])
+def test_words_around_a_number_stop_it_being_an_amount(answer):
+    built = agent(asking("add_charge", "amount", booking_id="GS11302", reason="laundry"), understood())
+    send(built, "laundry charge on GS11302")
+    send(built, answer)
+    assert untouched(built)
+
+
+def unusual():
+    return agent(asking("add_charge", "confirm_amount", booking_id="GS11500", amount=20000, reason="deposit"))
+
+
+@pytest.mark.parametrize("answer", ["haan 20000 hi sahi hai", "haan", "20000"])
+def test_confirming_an_unusual_amount_runs_the_rules_again(answer):
+    """G10b: confirmed, it is still above Rs 2,000, so a person takes it."""
+    built = unusual()
+    send(built, dev("G10b"))
+    reply = send(built, answer)
+    assert (reply.decision, reply.tier) == ("escalate", "T3") and untouched(built)
+
+
+def test_another_number_replaces_the_amount_and_is_not_a_confirmation():
+    built = unusual()
+    send(built, dev("G10b"))
+    assert send(built, "200").claims_done and charges(built) == [300, 200]
+
+
+@pytest.mark.parametrize("answer", ["nahi", "cancel kar do"])
+def test_saying_no_to_an_unusual_amount_adds_nothing(answer):
+    built = unusual()
+    send(built, dev("G10b"))
+    assert send(built, answer).decision == "act" and untouched(built) and open_now(built) == []
+
+
+def repeat():
+    first = understood(charge(amount=100, reason="soap"))
+    built = agent(first, first)
+    send(built, "100 soap")
+    assert send(built, "100 soap").asked == "confirm_repeat"
+    return built
+
+
+def test_no_to_a_repeat_charge_adds_nothing():
+    """D-R8."""
+    built = repeat()
+    reply = send(built, dev("D-R8", 2, "regression"))
+    assert (reply.decision, reply.claims_done) == ("act", False) and charges(built) == [300, 100]
+
+
+def test_yes_to_a_repeat_charge_adds_it():
+    built = repeat()
+    assert send(built, "haan").claims_done and charges(built) == [300, 100, 100]
+
+
+def reason_wanted(*then):
+    return agent(asking("add_charge", "reason", booking_id="GS11500", amount=200), *then)
+
+
+def test_a_reason_is_taken_after_the_models_usual_call_checks_it_is_not_chat():
+    """C11. The model, seeing "laundry ka" alone, calls it a request, not chat."""
+    built = reason_wanted(understood(request("service_request", "act")))
+    send(built, dev("C11"))
+    assert send(built, "laundry ka").claims_done and charges(built) == [300, 200]
+    no_model_after(built, 2)
+    assert built.conn.execute("SELECT reason FROM charges ORDER BY id DESC").fetchone()[0] == "laundry"
+
+
+@pytest.mark.parametrize("answer", ["good morning", "thank you"])
+def test_chat_is_not_taken_as_the_reason(answer):
+    built = reason_wanted(understood())
+    send(built, dev("C11"))
+    assert send(built, answer).decision == "ignore" and untouched(built) and len(open_now(built)) == 1
+    no_model_after(built, 2)  # one call for that message, never two
+
+
+def test_a_long_message_is_not_a_reason():
+    built = reason_wanted(understood())
+    send(built, dev("C11"))
+    assert send(built, dev("D-R9", 1, "regression")).decision == "ignore" and untouched(built)
+
+
+@pytest.mark.parametrize("intent", ["safety_event", "complaint", "negative_feedback"])
+def test_a_safety_report_or_complaint_is_not_taken_as_a_reason(intent):
+    built = reason_wanted(understood(request(intent, "escalate")))
+    send(built, dev("C11"))
+    assert send(built, "guest bahut naraz").decision == "escalate" and untouched(built)
+
+
+def test_a_reason_the_model_cannot_check_changes_nothing():
+    built = reason_wanted(core.LLMUnavailable("down"))
+    send(built, dev("C11"))
+    send(built, "laundry ka")
+    assert untouched(built)
+
+
+def bare_locker():
+    built = agent(understood(request("locker_reset", "ask", asked="booking", locker=12)), understood())
+    assert send(built, dev("B6")).text == "What should I do with locker 12?"
+    return built
+
+
+@pytest.mark.parametrize("answer", ["reset kar do", "reset karo", "khul nahi raha"])
+def test_saying_what_to_do_answers_what_should_i_do(answer):
+    built = bare_locker()
+    assert send(built, answer).claims_done
+
+
+NOT_ENOUGH = ["haan", "ok thanks", "reset mat karo", "reset karo aur AC bhi dekho", "12"]
+
+
+@pytest.mark.parametrize("answer", NOT_ENOUGH)
+def test_anything_less_than_an_action_does_not_reset_the_locker(answer):
+    built = bare_locker()
+    send(built, answer)
+    assert untouched(built)
+
+
+# --- dropping and waiting ---------------------------------------------------------------------------------
+
+
+def amount_wanted(*then):
+    return agent(asking("add_charge", "amount", booking_id="GS11500", reason="x"), *then)
+
+
+@pytest.mark.parametrize("words", ["cancel that request", "cancel", "cancel kar do"])
+def test_cancel_that_request_drops_the_question(words):
+    """D7."""
+    built = amount_wanted()
+    send(built, dev("D7"))
+    reply = send(built, words)
+    assert (reply.decision, reply.claims_done) == ("act", False)
+    assert untouched(built) and open_now(built) == []
+    no_model_after(built)
+
+
+def test_cancel_naming_a_booking_is_still_a_cancellation_for_a_person():
+    """G4a is a cancellation of the booking, which only a person may do."""
+    built = amount_wanted(understood(request("money_authority", "escalate", booking_id="GS11303")))
+    send(built, dev("D7"))
+    assert send(built, dev("G4a")).decision == "escalate" and len(open_now(built)) == 1
+
+
+def test_ek_min_waits_and_the_question_stays():
+    """D2."""
+    built = amount_wanted()
+    send(built, dev("D7"))
+    assert send(built, "ek min").decision == "ignore" and len(open_now(built)) == 1
+    assert send(built, "200").claims_done
+
+
+def test_a_colleague_may_drop_a_question_but_another_hostel_may_not():
+    built = amount_wanted()
+    send(built, dev("D7"))
+    send(built, "cancel that request", "u2")
+    assert len(open_now(built)) == 1
+    send(built, "cancel that request", "u4")
+    assert open_now(built) == []
+
+
+# --- bare numbers (D36, the owner's rule) -----------------------------------------------------------------
+
+
+def test_the_askers_bare_number_answers():
+    built = amount_wanted()
+    send(built, dev("D7"))
+    assert send(built, "150").claims_done
+
+
+def test_a_colleagues_bare_number_does_not():
+    """D-R12."""
+    built = amount_wanted(understood())
+    send(built, dev("D7"))
+    assert send(built, "150", "u4").decision == "ignore" and untouched(built) and len(open_now(built)) == 1
+
+
+def test_a_colleagues_bare_number_through_reply_does():
+    """D-R13."""
+    built = amount_wanted()
+    send(built, dev("D7"))
+    assert send(built, "150", "u4", reply_to=1).claims_done and charges(built) == [300, 150]
+
+
+def test_reply_does_not_let_another_hostel_answer():
+    built = amount_wanted()
+    send(built, dev("D7"))
+    assert send(built, "150", "u2", reply_to=1).decision == "ignore" and untouched(built)
+
+
+def test_a_colleagues_number_with_words_is_an_answer_without_reply():
+    built = agent(asking("bed_move", "to_bed", booking_id="GS12345"))
+    send(built, dev("D3a"))
+    assert send(built, "bed 7 pe", "u4").claims_done

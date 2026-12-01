@@ -418,9 +418,12 @@ class Agent:
             return self._close(db.log_request(self.conn, **row), Reply(ruled.action, text=text), started)
         # Safety words are raised whether or not the model can be read.
         alarm = gated and bool(policy.SAFETY_WORDS.search(event.text))
+        to_check = None
         if "memory" in self.on and event.chat == "hostel" and event.kind == "text" and not alarm:
             handled = gate.take_answer(self, event, sender, row, devanagari, started)
-            if handled is not None:
+            if isinstance(handled, gate.ToCheck):
+                to_check = handled  # the call below is the check: still one call for this message
+            elif handled is not None:
                 return handled
         user = user_prompt(role=person["role"] if person else "unknown", kind=event.kind,
                            devanagari=devanagari, message=event.text)  # fmt: skip
@@ -443,6 +446,9 @@ class Agent:
             log.error("[u%s] req #%s the model is unavailable: staff asked to send it again", tag, request_id)
             reply = Reply("ask", text=say(language, "unavailable"), asked="unclear")
             return self._close(request_id, reply, started, outcome="failed")
+        if to_check and gate.is_not_chat(found):
+            return gate.carry_on(self, event, sender, row, devanagari, to_check.question, to_check.reading,
+                                 started)  # fmt: skip
         if gated:
             wanted = gate.requests_to_serve(found, event.text)
         else:

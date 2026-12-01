@@ -6,7 +6,7 @@ booking, never from the model's tool list. Also here: what an Approve or Reject 
 
 import json
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -374,11 +374,41 @@ def take_answer(agent, event, sender, row, devanagari, started):
         core.log.info("[u%s] an answer from someone who may not answer: ignored", event.update_id)
         return agent._close(db.log_request(agent.conn, **row), core.Reply("ignore"), started)
     question, reading = theirs[-1]  # the latest asked
-    return _carry_on(agent, event, sender, row, devanagari, question, reading, started)
+    if reading.needs_model:
+        return ToCheck(question, reading)
+    return carry_on(agent, event, sender, row, devanagari, question, reading, started)
 
 
-def _carry_on(agent, event, sender, row, devanagari, question, reading, started):
+@dataclass(frozen=True)
+class ToCheck:
+    """An answer in free text: taken only if the model, asked as usual, does not call the message chat."""
+
+    question: memory.Question
+    reading: memory.Reading
+
+
+def is_not_chat(found: dict) -> bool:
+    """The model sees a request in it, and not one that has to be handled as itself."""
+    intents = {r["intent"] for r in found["requests"]}
+    return bool(found["is_request"] and intents) and not intents & {
+        "not_a_request", "safety_event", "complaint", "negative_feedback"}  # fmt: skip
+
+
+def _drop_or_wait(agent, event, row, devanagari, question, kind, started):
+    request_id = db.log_request(agent.conn, **row | {"parent_id": question.request_id})
+    if kind == "wait":
+        core.log.info("[u%s] asked to wait: req #%s stays open", event.update_id, question.request_id)
+        return agent._close(request_id, core.Reply("ignore"), started)
+    memory.close(agent.conn, question.request_id, "dropped")
+    core.log.info("[u%s] drops req #%s: nothing was changed for it", event.update_id, question.request_id)
+    language = "deva" if devanagari else question.data["language"]
+    return agent._close(request_id, core.Reply("act", "T0", say(language, "dropped")), started)
+
+
+def carry_on(agent, event, sender, row, devanagari, question, reading, started):
     """Add what the answer gives to the request and run it again, for whoever answered."""
+    if reading.kind != "answer":
+        return _drop_or_wait(agent, event, row, devanagari, question, reading.kind, started)
     asked, model = question.data, question.data["wanted"]
     memory.close(agent.conn, question.request_id, "answered")
     core.log.info("[u%s] answers req #%s: %s", event.update_id, question.request_id,

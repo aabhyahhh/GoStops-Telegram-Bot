@@ -15,7 +15,14 @@ from agent import db, policy
 # The words an answer may be made of, each with the dev or regression case it was taken from (D23: a test
 # checks it, and none comes from a held-out message).
 ANSWER_WORDS = {
+    "yes": {"haan": "D9", "हाँ": "D8"},
+    "no": {"nahi": "D-R8"},
+    "cancel": {"cancel": "D7"},
+    "wait": {"ek min": "D2"},
+    # A whole phrase that says what is wrong. Its words are never accepted one by one: "nahi" alone is a no.
+    "problem": {"nahi khul raha": "F2", "khul nahi raha": "G8"},
     "filler": {
+        "that": "D7", "request": "D7", "karo": "A11",
         "room": "D-O1", "कमरा": "A8", "wala": "C-O1", "वाले": "H8a", "bed": "A10", "बेड": "A8", "pe": "D3a",
         "पर": "B10", "se": "A10", "ka": "C11", "ko": "A10", "sorry": "A10", "hai": "G10b", "hi": "G10b",
         "sahi": "G10b", "bhai": "D9", "kar": "G1a", "do": "G1a", "number": "H8b", "नंबर": "B10",
@@ -24,6 +31,9 @@ ANSWER_WORDS = {
 }  # fmt: skip
 BOOKING_ID = re.compile(r"gs\d{5}")
 CURRENCY = {"rs", "rupees", "रुपये"}  # what may stand beside a number that is still "bare"
+NUMBER_FOR = {"to_bed": "to_bed", "bed_unavailable": "to_bed", "from_bed": "from_bed", "locker": "locker",
+              "amount": "amount"}  # fmt: skip
+LONGEST_REASON = 3  # words, besides filler
 
 
 @dataclass(frozen=True)
@@ -34,10 +44,10 @@ class Question:
 
 @dataclass(frozen=True)
 class Reading:
-    kind: str  # "answer": `updates` are the details it gives
+    kind: str  # "answer" (`updates` are the details it gives), "drop" or "wait"
     updates: dict = field(default_factory=dict)
     bare: bool = False  # nothing but a number (D36)
-    needs_model: bool = False
+    needs_model: bool = False  # free text: the model must not call it chat
 
 
 # --- what was asked --------------------------------------------------------------------------------------
@@ -98,17 +108,71 @@ def _booking(said: list[str], rest: list[str], is_guest) -> dict | None:
     return None
 
 
+def _one_number(rest: list[str]) -> int | None:
+    """The number, if one number is all that is left."""
+    return int(rest[0]) if len(rest) == 1 and rest[0].isdecimal() and len(rest[0]) <= 9 else None
+
+
+def _only(said: list[str], kind: str) -> bool:
+    """Words of this kind and filler, with at least one of the kind."""
+    wanted = _known(kind)
+    return any(w in wanted for w in said) and all(w in wanted or w in _known("filler") for w in said)
+
+
+def _amount_check(question: dict, rest: list[str]) -> "Reading | None":
+    """"Confirm this unusual amount": yes, or the same number. Another number replaces the amount."""
+    numbers = [w for w in rest if w.isdecimal()]
+    others = [w for w in rest if not w.isdecimal()]
+    if len(numbers) > 1 or any(w not in _known("yes") for w in others) or not (numbers or others):
+        return None
+    if numbers and int(numbers[0]) != question["entities"].get("amount"):
+        return Reading("answer", {"amount": int(numbers[0]), "amount_confirmed": False})
+    return Reading("answer", {"amount_confirmed": True})
+
+
+def _states_the_action(question: dict, text: str) -> bool:
+    """"What should I do with it?" is answered by a message that says what to do, and says nothing else."""
+    intent = question["intent"]
+    if not policy.says_what_to_do(intent, text):
+        return False
+    left = " ".join(words_of(text))
+    for phrase in _known("problem"):
+        left = left.replace(phrase, " ")
+    for word in policy.ACTION_WORDS.get(intent, {}):
+        stem = policy.word_pattern(word)  # a Devanagari stem takes its ending with it
+        left = re.sub(stem if word.isascii() else stem + r"[\u0900-\u097f]*", " ", left)
+    about = {str(v).casefold() for v in question["entities"].values() if isinstance(v, (str, int))}
+    return all(w in _known("filler") or w in about for w in words_of(left))
+
+
 def read(question: dict, text: str, is_guest) -> Reading | None:
     """`text` as an answer to `question`, or None. The whole message has to be the asked detail and filler:
     anything left over means it is not an answer. `is_guest(name)` says if this hostel has such a guest."""
     said = words_of(text)
     if not said:
         return None
-    rest = [word for word in said if word not in _known("filler")]
+    asked = question["asked"]
+    if " ".join(w for w in said if w not in _known("filler")) in _known("wait"):
+        return Reading("wait")
+    if _only(said, "cancel"):  # "cancel that request", never "cancel GS11303": that names something else
+        return Reading("drop")
+    if asked in ("confirm_repeat", "confirm_amount") and _only(said, "no"):
+        return Reading("drop")
     bare = any(w.isdecimal() for w in said) and all(w.isdecimal() or w in CURRENCY for w in said)
-    if bare:
-        rest = [word for word in said if word not in CURRENCY]
-    if question["asked"] == "booking":
+    rest = [w for w in said if w not in CURRENCY and (bare or w not in _known("filler"))]
+    updates = None
+    if asked == "booking":
         updates = _booking(said, rest, is_guest)
-        return None if updates is None else Reading("answer", updates, bare)
-    return None
+    elif asked in NUMBER_FOR and (number := _one_number(rest)) is not None:
+        updates = {NUMBER_FOR[asked]: number}
+    elif asked == "confirm_amount" and (found := _amount_check(question, rest)):
+        return Reading(found.kind, found.updates, bare)
+    elif asked == "confirm_repeat" and _only(said, "yes"):
+        updates = {"repeat_confirmed": True}
+    elif asked == "unclear" and _states_the_action(question, text):
+        updates = {}
+    elif asked == "reason" and not bare:
+        plain = not any(w.isdecimal() or w in _known("yes") | _known("no") for w in rest)
+        if plain and 0 < len(rest) <= LONGEST_REASON:
+            return Reading("answer", {"reason": " ".join(rest)}, needs_model=True)
+    return None if updates is None else Reading("answer", updates, bare)
