@@ -372,9 +372,29 @@ def test_chat_is_not_taken_as_the_reason(answer):
 
 
 def test_a_long_message_is_not_a_reason():
-    built = reason_wanted(understood())
+    """E1a. Even when the model takes it for a request, more than three words are not a charge reason."""
+    built = reason_wanted(understood(request("service_request", "act", booking_id="GS11500")))
     send(built, dev("C11"))
-    assert send(built, dev("D-R9", 1, "regression")).decision == "ignore" and untouched(built)
+    assert send(built, dev("E1a")).decision == "escalate" and untouched(built)  # served as itself
+    assert len(open_now(built)) == 1
+
+
+def test_a_safety_word_given_as_a_reason_is_raised_even_if_the_model_misses_it():
+    built = reason_wanted(understood(request("service_request", "act")))
+    send(built, dev("C11"))
+    assert send(built, "aag").priority == "P0" and untouched(built)
+    report = built.rows()[-1]
+    assert (report["intent"], report["parent_id"]) == ("safety_event", None)  # its own report, not an answer
+    assert len(open_now(built)) == 1
+
+
+@pytest.mark.parametrize("caution", ["refuse", "escalate", "ignore"])
+def test_no_question_is_kept_open_for_what_the_model_would_not_do(caution):
+    """D34: an answer must never lift the model's caution, so there is nothing for it to answer."""
+    built = agent(which_booking("id_upload_issue") | {"requests": [request("id_upload_issue", caution,
+                                                                            asked="booking")]})  # fmt: skip
+    send(built, dev("D1"))
+    assert open_now(built) == []
 
 
 @pytest.mark.parametrize("intent", ["safety_event", "complaint", "negative_feedback"])

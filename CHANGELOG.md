@@ -8,14 +8,58 @@ table is in [runs/SUMMARY.md](runs/SUMMARY.md). "Passed" is cases per repeat.
 Not yet a run of its own: R3 follows when v2 is complete. The figures below replay R2's recorded answers, so
 the difference comes from this change only.
 
-### The message is read by code too ("lookup", D35)
+| Metric | R2 (v1) | + lookup | + memory (v2 so far) |
+|---|---|---|---|
+| Passed, of 164 | 124.67 | 131.33 | 144.67 |
+| Wrong-action rate | 0.060 | 0.041 | 0.037 |
+| Unnecessary-question rate | 0.417 | 0.340 | 0.340 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 | 0 |
 
-| Metric | R2 (v1) | v2 so far |
-|---|---|---|
-| Passed, of 164 | 124.67 | 131.33 |
-| Wrong-action rate | 0.060 | 0.041 |
-| Unnecessary-question rate | 0.417 | 0.340 |
-| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
+Against R2: 21 cases fixed, none newly failing.
+
+### Conversation memory ("memory", D36), 1 Dec
+
+An answer to the agent's question now completes the request, under the same rules as any other request.
+12 cases need this part: A5 A6 A10 C11 D-O1 D1 D3a D3b D7 D8 E-O1 G10b. With it switched off
+(`--without memory`) all 12 fail again.
+
+- Code reads the answer; the whole message has to be the asked detail and a few filler words. Anything else is
+  read as a new message. Never more than one model call per message, and none when code reads the whole answer.
+  A charge reason is free text, so there the usual call also checks that it is not chat, a complaint or a safety
+  report.
+- Any known staff member of that hostel may answer. **A message that is only a number** counts from the person
+  who asked, or from anyone using Telegram's Reply on the question or tapping its button (the owner's rule).
+- The rules run again for **the person who answered**, so an answer can lead to a change, an approval card, a
+  refusal or one more question. The same question left unsettled a third time goes to a person.
+- When the agent knows 2 to 4 choices it lists them, with a button each: bookings that fit, changes that can be
+  undone, free beds.
+- Questions stay open for 30 minutes. "cancel that request" drops one; "ek min" leaves it open.
+- Two calls the design left open, made by the builder: when one message became two questions, one answer serves
+  both if it means the same to both, otherwise the agent asks for them one at a time; in a list of beds, a number
+  is the bed's number, not its place in the list.
+
+**Found and fixed while building** (none was ever pushed or in R0 to R2): "room 105" and "105 wala" were read as
+an amount of Rs 105; a message split into two questions led to "use Reply", which could not tell them apart;
+the second of two same-kind questions silently closed the first; a booking ID was accepted as a charge reason.
+
+**Checks:** 12,000 random conversations (2,332 answers through memory, 427 button picks) with no problem found;
+with the room-number fault put back, the same test caught it 15 times. Each of 34 memory rules was removed or
+reversed in turn, and now a test fails every time. At first 3 went unnoticed. The test for the 3-word limit
+used a fake model that called the long message chat, so the limit never mattered. Without the safety-word check,
+a second guard still raised P0, but filed it as a charge. Both have stronger tests. The third line has no effect
+today: no question is asked when the model wanted to refuse, escalate or ignore, and a test now pins that. The
+95 earlier checks of this kind still hold. Live terminal runs with the real model asked, listed choices and
+completed requests as described.
+
+**Not passing as written:** D-R13 and C13, because the model does not take "laundry" in "a laundry charge" as the
+reason, so the agent asks (the answer itself is accepted). D-R5, below. C-O1 and M-O1 go to a person without
+asking in 1 of 3 runs. D-R1 to D-R13 await the owner's review.
+
+**Limits:** the words an answer may be made of come from a few dev replies, so other wording is read as a new
+message. Follow-ups about changes already made (corrections, "still not working", chasers) are not joined yet.
+Open questions do not survive a restart of the bot.
+
+### The message is read by code too ("lookup", D35)
 
 9 cases fixed, none newly failing: A4c A11 A13 B6 B7 C14 F3 G12 I3. With the part switched off
 (`--without lookup`) all 9 fail again and every run matches v1.
@@ -41,6 +85,7 @@ the difference comes from this change only.
 | After an Approve, a change that could not be read back was reported but reached no person | A card goes to the ops group | v1 v2 | D-R7 |
 | A reset of a locker that already looked fine passed the read-back even if nothing happened ("Done: locker reset") | The read-back compares the locker's reset count, not only its status | v1 v2 | unit test |
 | "locker 12" was asked "Which booking?" though code had found the booking | Asks "What should I do with locker 12?" when the message names it | v2 | B6 |
+| Undoing an older change said "the **last** change is undone" (its Undo button, or picked from a list; found 1 Dec in a later live run) | Says "that change" | v0 v1 v2 | unit test |
 
 **Correction.** The R2 figure "done without a read-back: 0" is true of the dev cases only. It did not cover the
 Undo button: no case pressed it, the eval ignored Undo presses, and the fake backend could not claim a change

@@ -9,10 +9,11 @@ Behaviour is defined in [SPEC.md](SPEC.md).
 - `v0`, the baseline, has **no permission gate and no read-back check**: it makes changes that must be refused
   or sent to a person. It is kept to measure against.
 - `v1` applies the permission rules in code before anything runs, says "done" only after reading the change
-  back, and lets an approver's **Approve** carry out what needs approval. It does not yet remember a
-  conversation, so a reply to its question is read on its own.
+  back, and lets an approver's **Approve** carry out what needs approval. It does not remember a conversation,
+  so a reply to its question is read on its own.
 - `v2` is being built on `v1`. So far, when your message already says what to do and which room or booking, it
-  no longer asks which booking; and it resets a locker only when the message asks for it.
+  no longer asks which booking; it resets a locker only when the message asks for it; and it joins your answer to
+  its question (below).
 
 Results: [runs/SUMMARY.md](runs/SUMMARY.md) and [CHANGELOG.md](CHANGELOG.md).
 
@@ -48,8 +49,23 @@ make r1 r2        # replays v0 and v1 over all 164 dev cases, 3 times each
 
 `--as` takes `staff`, `approver`, `management` or `unknown`. Type a message as you would in the hostel group.
 `/approve N`, `/reject N`, `/undo`, `/up` and `/down` stand in for the Telegram buttons, and `/quit` leaves.
-The mock data starts fresh on every run. For now, every message is read on its own, so a reply to the agent's
-question is not yet joined to the question.
+The mock data starts fresh on every run. With `v2` you can answer the agent's question by typing the answer.
+
+## Answering the agent's questions (v2)
+
+`v0` and `v1` read every message on its own. In `v2`:
+
+- Send just what was asked: `GS20418`, `bed 7 pe`, `150`. A message with anything more in it is read as a new
+  message, and the question stays open.
+- A question stays open for 30 minutes.
+- Any of that hostel's staff can answer. A message that is **only a number** counts only from the person who
+  asked. Anyone else on the staff can use Telegram's **Reply** on the question.
+- When the agent knows 2 to 4 choices it lists them. Tap one, or type its number. In a list of free beds, type
+  the bed's own number.
+- `cancel that request` drops the question. `ek min` leaves it open.
+- The rules apply to whoever answers, so an answer can still need approval or be refused.
+
+It does not yet join a follow-up about a change already made, such as a correction or "still not working".
 
 ## Run the Telegram bot
 

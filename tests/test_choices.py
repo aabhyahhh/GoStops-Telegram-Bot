@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from agent import bot, buttons, memory, tools
+from agent import bot, buttons, memory, replies, tools
 from tests.chat import HOSTEL_CHAT, IDS, OPS_CHAT, clock
 from tests.test_bot import Telegram, press, update
 from tests.test_gate import cards, dev_text, untouched
@@ -54,7 +54,19 @@ def test_a_number_or_a_detail_that_fits_one_choice_undoes_exactly_that_one(answe
 
 def test_two_changes_on_one_booking_can_be_told_apart():
     built, _ = two_changes("GS11500")
-    assert send(built, "1").claims_done and bill(built)["GS11500"] == [300, 150]  # the older one
+    reply = send(built, "1")
+    assert reply.claims_done and bill(built)["GS11500"] == [300, 150]  # the older one
+    assert reply.text == "Done: that change on GS11500 is undone."  # it was not the last one
+
+
+@pytest.mark.parametrize("language, text", [
+    ("english", "Done: that change on GS11500 is undone."),
+    ("hinglish", "Ho gaya: GS11500 ka woh badlav wapas kar diya."),
+    ("deva", "हो गया: GS11500 का वह बदलाव वापस किया।"),
+])  # fmt: skip
+def test_an_undo_never_calls_the_change_the_last_one(language, text):
+    """Any change can be picked from the list, or undone by its own button, so it may not be the latest."""
+    assert replies.say(language, "done.undo_last_action", booking="GS11500") == text
 
 
 @pytest.mark.parametrize("answer", ["GS11500", "3", "0", "pehle wala nahi, doosra"])
