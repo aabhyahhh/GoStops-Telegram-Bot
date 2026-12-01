@@ -1098,3 +1098,27 @@ def test_the_check_names_the_cases_it_leaves_as_written(gate_folder):
 def test_a_name_nothing_uses_has_nothing_left_as_written(gate_folder):
     found = loop.check_lesson(lesson_for("pantry"), [])
     assert found.own_lessons == [] and "left as written" not in found.report()
+
+
+# --- two gaps the break rerun found after the review's fixes ------------------------------------------------
+
+
+@pytest.mark.parametrize("verb", ["approve", "reject"])
+def test_a_lesson_already_decided_is_refused_before_anything_is_replayed(verb):
+    def check(lesson, others):
+        raise AssertionError("the cases were replayed")
+
+    built, store = asked()
+    number = correct(built, store).id
+    decide(built, store, number, "approve")
+    with pytest.raises(lessons.Refused, match="only a proposed one"):
+        decide(built, store, number, verb, check=check)
+
+
+def test_a_room_nobody_named_is_refused_even_beside_the_lessons_room():
+    """The lesson's room is where the guest goes; the room they are said to come from is made up."""
+    move = request("bed_move", "act", booking_id="GS12345", room="104", to_room="102", to_bed=3)
+    built = taught(understood(move))
+    propose(built, room="102")
+    reply = send(built, "GS12345 ko library ke bed 3 pe shift karo")
+    assert "room number" in reply.text and untouched(built)
