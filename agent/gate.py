@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from types import SimpleNamespace
 
-from agent import buttons, core, db, facts, logs, memory, policy, replies, tools
+from agent import buttons, core, db, facts, followups, logs, memory, policy, replies, tools, verify
 from agent.replies import say
 
 # Decided from who is asking and what is asked: no booking is read first. Safety events skip tools.
@@ -331,9 +331,15 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         line = say(language, "unchecked", why=replies.why(language, code))
         return to_a_person([line], priority=_urgency(intent, wanted), why="unreadable")
 
+    if len(view.matches) == 1:
+        db.update(agent.conn, "requests", request_id, booking_id=view.matches[0].id)
     decision = policy.decide(intent, entities, actor, view)
     if decision.flags:
         db.update(agent.conn, "requests", request_id, flags=sorted(decision.flags))
+    if "repeats" in agent.on and _may_be_a_repeat(wanted, decision):
+        again = _repeat(agent, request_id, hostel, language, intent, entities, view, event.received_at)
+        if again:
+            return close(again)
     answered = "lookup" in agent.on and wanted["action"] == "ask" and policy.may_skip_question(
         intent, wanted["asked"], entities, event.text)  # fmt: skip
     action, question = settle(decision, wanted["action"], wanted["asked"], answered=answered)
@@ -423,6 +429,38 @@ def serve(agent, event, sender, row, language, wanted, started, position=0, earl
         return to_a_person([line], priority=policy.PRIORITY["id_foreign_rejected"], cause=found,
                            why="id_foreign_rejected")  # fmt: skip
     return close(core.Reply("act", tier, line, cause=found, claims_done=done))
+
+
+def _may_be_a_repeat(wanted: dict, decision: policy.Decision) -> bool:
+    """Whether "this was asked before" may take the place of what would happen now. Never for a safety event,
+    over a refusal, or when staff have said they mean it a second time. A repeat can look like a problem to
+    the rules: the charge is already on the bill, or the bed asked for is taken, by the guest who was
+    moved."""
+    if wanted["intent"] == "safety_event" or decision.reason == "safety":
+        return False
+    if wanted["action"] in ("refuse", "ignore") or wanted["entities"].get("repeat_confirmed"):
+        return False
+    return decision.action in ("act", "confirm", "escalate") or decision.reason in ("repeat_charge",
+                                                                                "bed_unavailable")
+
+
+def _repeat(agent, request_id, hostel, language, intent, entities, view, now) -> "core.Reply | None":
+    """The reply if the same thing is already with a person, or was just done and a read still shows it."""
+    booking = view.matches[0].id if len(view.matches) == 1 else None
+    key = followups.same_ask(intent, entities, booking)
+    earlier = followups.find_repeat(agent.conn, hostel, request_id, key, now) if key else None
+    if earlier is None:
+        return None
+    if earlier.state == "open":
+        core.log.info("req #%s is already with a person (req #%s)", request_id, earlier.request_id)
+        return core.Reply("escalate", None, say(language, "repeat.open"), priority=earlier.priority)
+    change = earlier.action
+    seen = view.checkin if change.tool == "approve_early_checkin" else (view.matches[0] if booking else None)
+    if seen is None or not verify.shows(change.tool, change.result, seen):
+        return None  # it no longer shows: judged afresh
+    core.log.info("req #%s was done minutes ago (req #%s): not done again", request_id, earlier.request_id)
+    line, _, _ = done_line(language, change)
+    return core.Reply("act", None, say(language, "repeat.done", done=line))
 
 
 def _urgency(intent: str, wanted: dict) -> str:

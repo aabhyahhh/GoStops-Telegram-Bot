@@ -314,7 +314,8 @@ def today(now: datetime):
 
 # One code path; a version is the set of parts that are switched on (SPEC section 15).
 V1 = frozenset({"verify", "gate", "once"})
-VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V1 | {"lookup", "memory", "faults", "glossary"}}
+V2 = V1 | {"lookup", "memory", "faults", "glossary", "repeats"}
+VERSIONS = {"v0": frozenset(), "v1": V1, "v2": V2}
 PARTS = frozenset().union(*VERSIONS.values())
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 STRICTEST_FIRST = ("escalate", "confirm", "refuse", "ask", "act", "ignore")
@@ -389,7 +390,9 @@ class Agent:
 
     v2 adds, so far, "lookup": the message itself is read by code. A model's "which booking?" is set aside
     when the message answers it, and a locker is not reset unless the message asks for it. And "memory": an
-    answer to the agent's question is read by code (agent/memory.py) and the request runs again.
+    answer to the agent's question is read by code (agent/memory.py) and the request runs again. "glossary":
+    its own prompt, with lines on how to read staff messages. "repeats": the same thing asked again makes no
+    second card and no second change.
     """
 
     def __init__(self, conn, toolbox, llm, version: str = "v0", *, without=()):

@@ -67,6 +67,10 @@ The mock data starts fresh on every run. With `v2` you can answer the agent's qu
 - `cancel that request` drops the question. `ek min` leaves it open.
 - The rules apply to whoever answers, so an answer can still need approval or be refused.
 
+**Asking for the same thing again** does not do it twice. While a card for it is open you are told it is already
+with the team; within 10 minutes of a change you are told it is already done, after the booking is read again. The
+details have to match (amount and reason, bed, locker, or room and reason). A safety report is raised every time.
+
 It does not yet join a follow-up about a change already made, such as a correction or "still not working".
 
 ## Run the Telegram bot

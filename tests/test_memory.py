@@ -334,7 +334,7 @@ def repeat():
     first = understood(charge(amount=100, reason="soap"))
     built = agent(first, first)
     send(built, "100 soap")
-    assert send(built, "100 soap").asked == "confirm_repeat"
+    assert send(built, "100 soap", minutes=15).asked == "confirm_repeat"  # as in D-R8
     return built
 
 
@@ -728,7 +728,7 @@ def test_a_yes_to_two_questions_from_one_message_is_not_a_dead_end():
     first = understood(charge(amount=100, reason="soap"), charge(amount=60, reason="padlock"))
     built = agent(first, first)
     send(built, "100 soap and 60 padlock")
-    send(built, "100 soap and 60 padlock")
+    send(built, "100 soap and 60 padlock", minutes=15)
     assert len(open_now(built)) == 2
     reply = send(built, "haan")
     assert reply.claims_done and "Reply" not in reply.text and open_now(built) == []

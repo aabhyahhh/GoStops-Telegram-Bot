@@ -191,7 +191,9 @@ An escalation past its deadline raises a developer alert.
   not act; explain what changed.
 - **Duplicates** [filled window]: same booking, intent and details (amount and reason, target bed, locker) while
   the first is open, or within 10 minutes of it resolving: no second action; reply "already handling" or the
-  result. A different amount or reason is a new request, judged by section 5, so split charges reach the
+  result. "Already done" is said only if a fresh read still shows it. With no booking, the room and the reason
+  must both match; when a detail is missing it counts as new. Safety events are never duplicates, and two
+  identical parts of one message are asked about, not merged [filled]. A different amount or reason is a new request, judged by section 5, so split charges reach the
   cumulative cap [filled, corrected at T3.2]. After the window, the same charge again the same day is asked about
   before it is added (rule 22a). "abhi bhi nahi hua" after a fix: re-diagnose, do not blindly
   repeat; escalate on the second failure. Repeated chasers on an open item: one pending nudge, no new work.

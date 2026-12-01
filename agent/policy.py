@@ -18,6 +18,7 @@ BOOKING_CHANGES_PER_HOUR = 5
 STAFF_CHANGES_PER_DAY = 30
 UNDO_MINUTES = 30
 QUESTION_MINUTES = 30  # how long a question waits for its answer (D36)
+REPEAT_MINUTES = 10  # the same thing again this soon after it was done is a repeat (SPEC section 7)
 IST = ZoneInfo("Asia/Kolkata")
 HOSTEL_DAY_STARTS = timedelta(hours=6)
 DEADLINE_MINUTES = {"P0": 5, "P1": 15, "P2": 120, "P3": 480}  # SPEC section 6
@@ -57,6 +58,10 @@ BOOKING_INTENTS = {
 CHANGE_INTENTS = {
     "id_upload_issue", "bed_move", "locker_reset", "add_charge", "payment_stuck", "early_checkin_approve",
 }  # fmt: skip
+# For these the booking and the kind of request are all there is to compare.
+ONE_PER_BOOKING = {"id_upload_issue", "payment_stuck", "checkin_diagnose", "early_checkin_approve"}
+# A person does these; two are the same only if their reasons are.
+CARD_ONLY = {"service_request", "maintenance_report", "money_authority", "complaint", "lost_property"}
 BLOCKED_BY_OTA_LOCK = {"bed_move", "add_charge", "early_checkin_approve"}
 CLEARABLE_ID_ERRORS = {"file_too_large", "bad_format", "session_expired"}
 
@@ -477,7 +482,7 @@ def _automatic(view) -> Decision:
     return _result("act", "ok", "T1")
 
 
-def _reason_words(reason) -> set:
+def reason_words(reason) -> set:
     return {w.strip(".,!?") for w in str(reason or "").casefold().split()} - {
         "charge",
         "charges",
@@ -488,8 +493,8 @@ def _reason_words(reason) -> set:
 
 
 def _already_charged(amount, entities, view) -> bool:
-    wanted = _reason_words(entities.get("reason"))
-    return any(c.amount == amount and _reason_words(c.reason) == wanted for c in view.charges_today)
+    wanted = reason_words(entities.get("reason"))
+    return any(c.amount == amount and reason_words(c.reason) == wanted for c in view.charges_today)
 
 
 def _decide_charge(amount, entities, view) -> Decision:

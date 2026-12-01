@@ -69,7 +69,8 @@ CREATE TABLE requests (
     outcome TEXT CHECK (outcome IN ('resolved', 'asked', 'escalated', 'refused', 'ignored', 'failed')),
     reply TEXT, flags TEXT, turns INTEGER, latency_ms INTEGER, agent_version TEXT NOT NULL,
     human_override TEXT, feedback TEXT, error_label TEXT, resolved_at TEXT,
-    pending TEXT  -- a question waiting for its answer (agent/memory.py)
+    pending TEXT,  -- a question waiting for its answer (agent/memory.py)
+    booking_id TEXT  -- the one booking this request turned out to be about
 );
 CREATE TABLE tool_calls (
     id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id), name TEXT NOT NULL,

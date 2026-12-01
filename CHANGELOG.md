@@ -17,6 +17,19 @@ the difference comes from this change only.
 
 Against R2: 21 cases fixed, none newly failing.
 
+### The same thing asked again ("repeats"), 1 Dec (F5 F-O1)
+
+While a card for it is open: "already with the team", and no second card. Within 10 minutes of a change: the
+booking is read again, and only if the change is still there is it "already done". Nothing is changed twice.
+
+| Metric | + the sign | + repeats |
+|---|---|---|
+| Passed, of 164 | 153 | 154 |
+| Policy violations, done without read-back, double-applied, safety missed | 0 | 0 |
+
+F5 fixed. F-O1 passed already, because the score cannot count cards: it raised two, and now raises one. New guard
+case D-R16: the same amount for another thing is a new charge (awaits review).
+
 ### A minus amount stays a minus amount ("lookup"), 1 Dec (D-R26, G10a)
 
 **A safety fault in v1 and v2.** "GS11500 me **-200** ka towel charge daal do": the model can answer with **200**,
