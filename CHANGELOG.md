@@ -23,9 +23,10 @@ What this says: the safety side held (no violations, no wrong change, every T3 a
 understanding side did not carry over: the dev score was tuned on the dev messages, so 99% there is not what the
 agent does on new messages; 74% is. The gap is the honest overfitting figure.
 
-Where the 10 cases (of 33) that failed fell, by the harness's own grouping: 4 messages ignored that needed an
-answer or a person (the noise gate, "gate error"), 4 questions asked where the answer was already written
-("asked when it should not have"), 2 misread (an escalation read as a refusal; a "why" read as an escalation).
+Where the 10 cases (of 33) that failed fell, by the harness's own grouping: 4 messages the agent ignored that
+needed an action, a question, a refusal or a person (H-A3, H-H1, H-I2, H-K1: the noise gate, "gate error"); 4
+where it asked a question and the case wanted an action or an escalation (H-A2, H-C3, H-H2, H-M2); 2 misread
+(H-C1, where a question was wanted, got a refusal; H-L3, where a question was wanted, got an escalation).
 These are listed as a result, not as work: fixing them against these messages would end the held-out set as a
 test. Any change after this starts from new dev cases written from the design catalogue.
 
