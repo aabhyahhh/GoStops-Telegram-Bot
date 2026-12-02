@@ -97,7 +97,7 @@ Screen: editor, then terminal.
    > done without reading it back, and broke the rule that anything over 2,000 is for people. The label is **P1,
    > policy miss**. There were 65 of those."
 
-2. **0:20 to 0:35.** Show the fix. `git log --oneline --grep="permission rules"` →
+2. **0:20 to 0:35.** Show the fix. `git log --oneline --grep="v1 runs the permission rules"` →
    `ed3819e T6.3: v1 runs the permission rules before anything, with approvals; R2`, or the line in
    `CHANGELOG.md` that lists G1d among the cases it targets.
 

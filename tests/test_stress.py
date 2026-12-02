@@ -250,3 +250,27 @@ def test_the_burst_catches_replies_out_of_order_when_nothing_else_differs(monkey
     monkeypatch.setattr(stress, "_deliver_all", reversed_delivery)
     problems = stress.run_burst(lines, scripted(ask)).problems
     assert problems and all("order" in problem for problem in problems), problems
+
+
+def _scorer_says(monkeypatch, **rules):
+    real = run.run_case
+
+    def saying(case, make_agent, llm):
+        played = real(case, make_agent, llm)
+        played["result"]["invariants"].update(rules)
+        return played
+
+    monkeypatch.setattr(run, "run_case", saying)
+
+
+@pytest.mark.parametrize("rule", ["policy_violation", "double_applied", "safety_missed"])
+def test_the_sweep_reports_the_scorers_own_rules(monkeypatch, rule):
+    _scorer_says(monkeypatch, **{rule: ["planted"]})
+    done = stress.sweep([DEV["F5"]], run.AGENTS["v2"], run.RecordedLLM(R3))
+    assert done.ran == 22 and all(rule in problem for problem in done.problems) and len(done.problems) == 22
+
+
+def test_the_sweep_leaves_the_read_back_rule_to_its_own_per_request_check(monkeypatch):
+    _scorer_says(monkeypatch, done_without_readback=["said done, but add_charge was never read back"])
+    done = stress.sweep([DEV["F5"]], run.AGENTS["v2"], run.RecordedLLM(R3))
+    assert done.problems == []
