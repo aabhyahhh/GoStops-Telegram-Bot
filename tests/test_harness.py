@@ -540,3 +540,15 @@ def test_a_live_heldout_run_refuses_to_run_a_second_time(tmp_path):
     result = subprocess.run(command, cwd=run.CASES_DIR.parents[1], capture_output=True, text=True)
     assert result.returncode != 0 and "already been run" in result.stderr
     assert not (tmp_path / "out").exists()
+
+
+def test_a_runs_meta_file_does_not_depend_on_the_python_that_wrote_it(tmp_path, monkeypatch):
+    """Python 3.12 sums floats more exactly than 3.11, so a replay on another Python changed the last digits
+    of a committed meta.json. Metrics are written to 9 places, which both give the same."""
+    monkeypatch.setattr(run.score, "metrics", lambda results: {"wrong_action_rate": 0.1 + 0.2, "passed": 2})
+    cases = run.load_cases(run.CASES_DIR / "dev.jsonl")[:1]
+    run.run_set(cases, run.AGENTS["oracle"], None, label="x", out=tmp_path, repeats=2)
+    meta = json.loads((tmp_path / "meta.json").read_text())
+    assert meta["metrics"][0]["wrong_action_rate"] == 0.3
+    assert meta["summary"]["mean"]["wrong_action_rate"] == 0.3
+    assert meta["metrics"][0]["passed"] == 2

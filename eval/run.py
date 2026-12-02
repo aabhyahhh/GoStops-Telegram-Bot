@@ -517,6 +517,18 @@ def _summary(per_repeat: list[dict]) -> dict:
     return {"mean": mean, "worst": worst}
 
 
+def _rounded(value, places=9):
+    """Floats to a fixed number of places: Python 3.12 sums them more exactly than 3.11, which changed the
+    last digits of a committed meta.json."""
+    if isinstance(value, float):
+        return round(value, places)
+    if isinstance(value, dict):
+        return {key: _rounded(item, places) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_rounded(item, places) for item in value]
+    return value
+
+
 def run_set(cases, make_agent, llm, *, label: str, out=None, repeats: int = 1) -> dict:
     """Run every case `repeats` times. With `out`, writes results.jsonl (reproducible) and meta.json."""
     rows, per_repeat = [], []
@@ -535,7 +547,7 @@ def run_set(cases, make_agent, llm, *, label: str, out=None, repeats: int = 1) -
         out.mkdir(parents=True, exist_ok=True)
         lines = (json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows)
         (out / "results.jsonl").write_text("".join(lines))
-        (out / "meta.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+        (out / "meta.json").write_text(json.dumps(_rounded(report), indent=1, sort_keys=True) + "\n")
     return report | {"rows": rows, "results": [row["result"] for row in rows if row["repeat"] == 0]}
 
 
