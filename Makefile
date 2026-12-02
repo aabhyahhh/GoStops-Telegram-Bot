@@ -1,12 +1,12 @@
 PY ?= $(shell test -x .venv/bin/python && echo .venv/bin/python || echo python3)
-STUBS = heldout stress
+STUBS = stress
 AGENT ?= v0
 # R0: the brief's six messages, chatter, a refund, a missing detail and a tool fault.
 SMOKE = A1,A2,A3,A4a,A5,A6,E1a,G2,C1,K1
 # Live answers vary, so a baseline is every dev case three times.
 REPEAT ?= 3
 
-.PHONY: test lint seed validate-cases compare smoke r1 r2 r3 loop-demo $(STUBS)
+.PHONY: test lint seed validate-cases compare smoke r1 r2 r3 heldout loop-demo $(STUBS)
 
 test:
 	$(PY) -m pytest -q
@@ -35,6 +35,12 @@ r2:
 r3:
 	$(PY) -m eval.run --agent v2 --set dev --repeat $(REPEAT) --recordings eval/recordings/r3 --out runs/r3 $(if $(LIVE),--live)
 	$(PY) -m eval.report run runs/r3
+
+# R4: v2 over the held-out set, once. Until the file is in eval/cases/, HELDOUT=path names where it is kept.
+# A live run refuses to start if its recordings folder already holds answers.
+heldout:
+	$(PY) -m eval.run --agent v2 --set heldout --repeat $(REPEAT) --recordings eval/recordings/r4 --out runs/r4 $(if $(HELDOUT),--heldout $(HELDOUT)) $(if $(LIVE),--live)
+	$(PY) -m eval.report run runs/r4
 
 # The feedback loop on a copy of everything: no key, the same words each time. YES=1 approves without asking.
 loop-demo:

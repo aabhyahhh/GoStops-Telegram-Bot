@@ -527,3 +527,16 @@ def test_validate_does_not_print_heldout_messages(tmp_path):
     case["turns"] = [{"from": "staff", "text": "a very secret held-out sentence about towels"}]
     result = validate("--heldout", str(write(tmp_path, case, name="elsewhere.jsonl")))
     assert "secret held-out sentence" not in result.stdout + result.stderr
+
+
+def test_a_live_heldout_run_refuses_to_run_a_second_time(tmp_path):
+    """The held-out set is run once and never tuned on: answers already recorded mean it has been run."""
+    held = write(tmp_path, VALID | {"id": "H-X3"}, name="elsewhere.jsonl")
+    recorded = tmp_path / "r4"
+    recorded.mkdir()
+    (recorded / "an-answer.json").write_text("{}")
+    command = [sys.executable, "-m", "eval.run", "--agent", "v2", "--set", "heldout", "--heldout", str(held),
+               "--live", "--recordings", str(recorded), "--out", str(tmp_path / "out")]
+    result = subprocess.run(command, cwd=run.CASES_DIR.parents[1], capture_output=True, text=True)
+    assert result.returncode != 0 and "already been run" in result.stderr
+    assert not (tmp_path / "out").exists()

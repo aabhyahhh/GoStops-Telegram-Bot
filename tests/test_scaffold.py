@@ -46,7 +46,7 @@ def test_layout_packages_are_importable(package):
     assert Path(module.__file__).parent == ROOT / package
 
 
-@pytest.mark.parametrize("target", ["heldout", "stress"])
+@pytest.mark.parametrize("target", ["stress"])
 def test_unbuilt_make_targets_fail_loudly(target):
     result = run_make(target)
     assert result.returncode != 0, f"stub target {target} must not report success"
@@ -95,3 +95,17 @@ def test_r3_replays_v2_from_its_own_answers():
                  "eval.report run runs/r3"):
         assert part in commands, part
     assert "--live" not in commands and "--base" not in commands and "--live" in planned("r3", "LIVE=1")
+
+
+def test_heldout_runs_v2_once_over_the_held_out_set_from_its_own_answers():
+    """R4 [TASKS T6.5]: R3's agent over the held-out set, with its own recordings and run folder."""
+    commands = planned("heldout")
+    for part in ("--agent v2", "--set heldout", "--repeat 3", "--recordings eval/recordings/r4",
+                 "--out runs/r4", "eval.report run runs/r4"):
+        assert part in commands, part
+    assert "--live" not in commands and "--base" not in commands and "--heldout" not in commands
+    assert "--live" in planned("heldout", "LIVE=1")
+
+
+def test_heldout_takes_a_file_kept_outside_the_repo_until_the_run():
+    assert "--heldout /somewhere/else.jsonl" in planned("heldout", "HELDOUT=/somewhere/else.jsonl")

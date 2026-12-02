@@ -715,6 +715,9 @@ def main():
     path = named.get(args.set, Path(args.set))
     if not path.is_file():
         sys.exit(f"no case file at {path}")
+    if args.live and args.set == "heldout" and args.recordings.is_dir() and any(args.recordings.iterdir()):
+        sys.exit(f"the held-out set has already been run: answers are saved in {args.recordings}. It is run "
+                 "once and never tuned on; replay it without --live.")
     cases = load_cases(path)
     wanted = (
         [args.case]
