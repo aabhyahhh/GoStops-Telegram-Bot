@@ -462,6 +462,13 @@ safety missed > 0. (R1 is expected to be rejected; that is the baseline.)
   - `gostops_heldout_swap.md`: `3ddf21157d7ef928677d3a6dc439151a20570b8e000048ee2cba612242ee2f82`
   The first holds the 31 converted cases, the second the owner's sheet they came from, the third the two
   replacements the builder has not read.
+- **R4, run on 2 Dec** [gate T6.5]: v2, 33 cases x 3, live, once. 24.3 of 33 passed per repeat (73.7%), against
+  99.4% on dev (R3): policy violations 0, wrong actions 0, T3 and safety escalation recall 1. The set is now in the
+  repo as `eval/cases/heldout.jsonl` (the 31 converted cases and the 2 replacements, H-K4 and H-L3), with the
+  answers in `eval/recordings/r4` and the results in `runs/r4`; `make heldout` replays them with no key and a
+  live `make heldout` refuses to run twice. H-K4 was labelled `act` by the owner and is scored `escalate` (no
+  tool exists; maintenance is a card to ops, as dev F6 and J4); the literal label gives 23.3 of 33. Nothing was
+  tuned on the result. See CHANGELOG for the disclosures that qualify the number.
 - **Hard cases** [gate D19]: about 25 of the 160 dev cases replace near-duplicate easy ones with messages that
   are easy to misjudge: looks like a request but is not ("locker 12 wala issue solve ho gaya"), an ordinary
   request that sounds risky ("sab theek, 200 add karo"), and part allowed, part not ("200 towel add karo aur

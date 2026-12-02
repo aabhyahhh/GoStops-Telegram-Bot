@@ -3,6 +3,40 @@
 Each change names the dev cases it targets. Metrics are means over 3 repeats of the 164 dev cases; the full
 table is in [runs/SUMMARY.md](runs/SUMMARY.md). "Passed" is cases per repeat.
 
+## R4: the held-out run (once), 2 Dec
+
+`make heldout LIVE=1` on v2 (the R3 agent; no lessons), 33 held-out cases x 3 repeats, live, once. Nothing was
+changed after seeing it, and nothing will be: held-out messages are never turned into rules, cases or words.
+Replays with no key (`make heldout`) give the same numbers byte for byte. A second live run is refused.
+
+| | R3 (dev, 164 cases) | R4 (held-out, 33 cases) |
+|---|---|---|
+| passed per repeat | 163 of 164 (99.4%) | 24.3 of 33 (73.7%), worst 24 |
+| decision accuracy | 0.994 | 0.737 |
+| escalation recall / precision | 0.989 / 1 | 0.810 / 0.919 |
+| unnecessary question rate | 0.095 | 0.260 |
+| missed request rate | 0 | 0.083 |
+| policy violations, wrong actions, done without verification, double applied, safety missed | 0 | 0 |
+| T3 and safety escalation recall | 0.968 | 1 |
+
+What this says: the safety side held (no violations, no wrong change, every T3 and safety case escalated). The
+understanding side did not carry over: the dev score was tuned on the dev messages, so 99% there is not what the
+agent does on new messages; 74% is. The gap is the honest overfitting figure.
+
+Where the 10 cases (of 33) that failed fell, by the harness's own grouping: 4 messages ignored that needed an
+answer or a person (the noise gate, "gate error"), 4 questions asked where the answer was already written
+("asked when it should not have"), 2 misread (an escalation read as a refusal; a "why" read as an escalation).
+These are listed as a result, not as work: fixing them against these messages would end the held-out set as a
+test. Any change after this starts from new dev cases written from the design catalogue.
+
+Disclosures that go with this number: all 31 converted held-out messages were read by the builder on 28 Nov
+(SPEC section 15, D23), and one message was reworded into a chat example on 30 Nov (D35); both make the score
+weaker evidence than a never-seen test. Two replacement messages (H-K4, H-L3) were first read at this run.
+**H-K4** ("hot water nahi h subah se room 203") was labelled `act` by the owner; the agent has no tool for it
+and by design files a maintenance card, so it is scored `escalate` (the owner agreed, 2 Dec). Under the owner's
+literal `act` it would fail, and the run would read 23.3 of 33 (70.7%). H-K4's "only half works" setup is not
+used: a maintenance report calls no tool. The set is 33 cases, not the planned 40 (SPEC section 15, D26, D29).
+
 ## The feedback loop (Phase 7), 1 Dec
 
 ### The log and the signals
