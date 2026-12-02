@@ -3,6 +3,15 @@
 Each change names the dev cases it targets. Metrics are means over 3 repeats of the 164 dev cases; the full
 table is in [runs/SUMMARY.md](runs/SUMMARY.md). "Passed" is cases per repeat.
 
+## Checks before submission, 2 Dec
+
+- **T1.1, unused tables and columns:** all 15 tables are used; no column is unnamed in the code. Three are thinly
+  used on purpose: `guests.id_number` (the privacy test data), `requests.latency_ms` (the log) and
+  `actions.idempotency_key` (the duplicate guard).
+- **Cold start:** a fresh clone, its own environment, no key, following only the REVIEWER_GUIDE: `make test lint
+  smoke r1 r2 r3 heldout stress loop-demo`, `make compare` for r1 to r2 and r2 to r3, and the single-case trace of
+  G2. All 18 checks of what the guide says you will see held, and `git status` was clean afterwards.
+
 ## R5: stress (the fault sweep and the burst), 2 Dec
 
 `make stress` (`eval/stress.py`; cases first: `eval/stress/burst.jsonl` and the design in
