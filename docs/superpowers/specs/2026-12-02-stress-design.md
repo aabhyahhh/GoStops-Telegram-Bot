@@ -1,13 +1,13 @@
-# R5 stress (`make stress`): design and cases, awaiting owner review
+# R5 stress (`make stress`): design and cases (approved by the owner, 2 Dec)
 
-Approved by the owner on 2 Dec: a fault sweep and a 30-message burst. This page is the cases to review before
+Approved by the owner on 2 Dec: a fault sweep and a 30-message burst. This page was the cases to review before
 any code. Nothing here changes the agent; it measures it. [TASKS.md T6.6, SPEC section 15 D21.]
 
 ## Part 1: the fault sweep
 
 **What it does.** Takes the 22 dev cases in categories K, F and M that call at least one tool. For each tool a
 case calls, and for each way that tool can break, it replays the case with that fault, once and twice in a row
-(a retry may fix one; two means the tool is really down). 394 replays, each from the answers already recorded in
+(a retry may fix one; two means the tool is really down). 410 replays, each from the answers already recorded in
 R3 (no key, no cost). The model's understanding does not change when a tool breaks, so the same answers apply. A
 replay that needs an answer nobody recorded is listed as "not run", never counted as a pass.
 
@@ -102,3 +102,15 @@ messages.
 
 `runs/r5/` (sweep results and burst report), a column in `runs/SUMMARY.md`, a CHANGELOG entry, `make stress` with
 and without `LIVE=1` (live only records the burst's answers; a second live run is refused, as for R4).
+
+## Changes made while building it (2 Dec)
+
+- The plan is **410** replays, not the estimated 394: the estimate used the tools each case calls with its own
+  fault on; with no fault a few cases call more tools, and each is swept. One case (K7, where the model answers
+  nonsense) has no recorded answer to find its tools from: it is listed as not run.
+- Rule 2 ("never done without a read-back") is judged **request by request**, not by the scorer's check over a
+  whole case. The scorer's check flagged 7 replays that were honest: the first write did nothing, the agent said
+  "I could not confirm", and a later message worked. R1 to R4 still use the scorer's stricter check, unchanged.
+  The sweep's check covers requests that ended "done"; a request that ended with a person but reports one part as
+  done (K2's "move not confirmed, charge added") is not checked by its wording. The sweep proves the check
+  catches a real fault: with the read-back switched off it reports problems.

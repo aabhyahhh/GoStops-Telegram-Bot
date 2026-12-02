@@ -44,6 +44,8 @@ cp .env.example .env
 make test lint
 make smoke        # replays recorded model answers over 10 cases
 make r1 r2 r3     # replays v0, v1 and v2 over all 164 dev cases, 3 times each
+make heldout      # replays R4: v2 over the 33 held-out cases (it was run live once and is never tuned on)
+make stress       # R5: 410 tool-fault replays and a 30-message burst through the Telegram adapter
 make loop-demo    # the feedback loop, step by step; it stops to ask you before the lesson is approved
 ```
 
