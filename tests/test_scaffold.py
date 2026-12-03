@@ -46,11 +46,10 @@ def test_layout_packages_are_importable(package):
     assert Path(module.__file__).parent == ROOT / package
 
 
-@pytest.mark.parametrize("target", ["stress"])
-def test_unbuilt_make_targets_fail_loudly(target):
-    result = run_make(target)
-    assert result.returncode != 0, f"stub target {target} must not report success"
-    assert "not built yet" in result.stdout + result.stderr
+def test_stress_runs_the_sweep_and_the_burst_and_records_live_only_when_asked():
+    commands = planned("stress")
+    assert "eval.stress" in commands and "--out runs/r5" in commands and "--live" not in commands
+    assert "--live" in planned("stress", "LIVE=1")
 
 
 def test_the_make_a_test_runs_takes_no_options_from_the_make_that_runs_the_tests(monkeypatch):

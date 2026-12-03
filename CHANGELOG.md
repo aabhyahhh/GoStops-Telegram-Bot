@@ -3,6 +3,36 @@
 Each change names the dev cases it targets. Metrics are means over 3 repeats of the 164 dev cases; the full
 table is in [runs/SUMMARY.md](runs/SUMMARY.md). "Passed" is cases per repeat.
 
+## Checks before submission, 2 Dec
+
+- **T1.1, unused tables and columns:** all 15 tables are used; no column is unnamed in the code. Three are thinly
+  used on purpose: `guests.id_number` (the privacy test data), `requests.latency_ms` (the log) and
+  `actions.idempotency_key` (the duplicate guard).
+- **Cold start:** a fresh clone, its own environment, no key, following only the REVIEWER_GUIDE: `make test lint
+  smoke r1 r2 r3 heldout stress loop-demo`, `make compare` for r1 to r2 and r2 to r3, and the single-case trace of
+  G2. All 18 checks of what the guide says you will see held, and `git status` was clean afterwards.
+
+## R5: stress (the fault sweep and the burst), 2 Dec
+
+`make stress` (`eval/stress.py`; cases first: `eval/stress/burst.jsonl` and the design in
+`docs/superpowers/specs/2026-12-02-stress-design.md`, approved by the owner). No key needed after the one live
+recording of the burst (`eval/recordings/r5`); a second live run is refused.
+
+- **Fault sweep:** 410 replays of the K, F and M dev cases, each tool call broken each way that fits it, once and
+  twice in a row (timeout, error 500, half-applied, answer lost after the change, unreadable answer, "worked" but
+  changed nothing, guest checked out first, stale read). **0 problems**: no policy violation, no change twice, no
+  safety event missed, no "done" without a read-back, no empty reply or raw error. 1 replay not run (K7 has no
+  recorded answer to find its tools from).
+- **Burst:** 30 messages in a minute through the real Telegram adapter (28 in Hostel A from two staff, 2 in
+  Hostel B) plus 2 redeliveries: every message got the reply a one-at-a-time run gives it, in order, nothing was
+  done twice, the database ended identical, no policy violation. **0 problems.**
+- The first sweep reported 7 problems, all the scorer's whole-case read-back check blaming an honest "could not
+  confirm" in one message on a later message that worked. The sweep now judges request by request; R1 to R4 keep
+  the scorer's stricter check. Its limit is in the design doc. Each check was broken on purpose and a test
+  caught it (a read-back switched off, the gate off, a redelivery let through, replies out of order, a database
+  that differs, a raw error shown).
+- Not covered: real Telegram's speed or its per-group send limit (needs your phone and a real group).
+
 ## R4: the held-out run (once), 2 Dec
 
 `make heldout LIVE=1` on v2 (the R3 agent; no lessons), 33 held-out cases x 3 repeats, live, once. Nothing was

@@ -22,6 +22,23 @@ room. A person approves every lesson. All data is invented.
 
 Results: [runs/SUMMARY.md](runs/SUMMARY.md) and [CHANGELOG.md](CHANGELOG.md).
 
+## Start here (reviewers)
+
+[REVIEWER_GUIDE.md](REVIEWER_GUIDE.md) walks through everything with the commands and what to expect. In five
+minutes, with no key:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+make test lint                 # all tests pass
+make compare A=r1 B=r2         # policy violations 12.3 -> 0, done-without-read-back 53 -> 0
+make heldout                   # R4: 24.3 of 33 held-out cases pass (0.737, against 0.994 on dev)
+make loop-demo YES=1           # a mistake, a lesson, an approval, the fix, a rollback
+```
+
+To try the agent yourself you need a Groq key (`.env`): `python -m agent.cli --hostel H1 --as staff` for the
+terminal, or the Telegram bot in "Run the Telegram bot" below. What the numbers do not show, and the known limits,
+are at the end of the REVIEWER_GUIDE.
+
 ## Setup
 
 Needs Python 3.11 or newer.
@@ -44,6 +61,8 @@ cp .env.example .env
 make test lint
 make smoke        # replays recorded model answers over 10 cases
 make r1 r2 r3     # replays v0, v1 and v2 over all 164 dev cases, 3 times each
+make heldout      # replays R4: v2 over the 33 held-out cases (it was run live once and is never tuned on)
+make stress       # R5: 410 tool-fault replays and a 30-message burst through the Telegram adapter
 make loop-demo    # the feedback loop, step by step; it stops to ask you before the lesson is approved
 ```
 
